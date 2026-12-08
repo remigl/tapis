@@ -59,6 +59,14 @@ Chaque nouveau téléphone doit être autorisé sur l'ordinateur : réponds **Ou
 
 Le verrouillage utilise `loginctl lock-session` (ou `xdg-screensaver lock`) et la veille `systemctl suspend`. Vérifie qu'ils fonctionnent tapés dans un terminal ; certains bureaux ont besoin d'un verrouilleur d'écran installé.
 
+## La connexion se coupe de temps en temps (répéteurs, Wi-Fi mesh)
+
+Quand le téléphone passe d'un répéteur à l'autre, la connexion meurt sans prévenir. Tapis le détecte en 5 secondes environ et se reconnecte tout seul (le point passe à l'orange, puis au vert) ; ce que tu as tapé entre-temps est envoyé ensuite, une seule fois. Si les coupures sont fréquentes :
+
+- **L'adresse de l'ordinateur a changé** (la box lui en a donné une nouvelle) : Tapis suit automatiquement, mais le téléphone doit rescanner un QR code, car son appairage est lié à l'adresse. Pour l'éviter, demande à la personne qui gère la box de **réserver une adresse** pour l'ordinateur (*bail DHCP statique* / *réservation d'adresse*).
+- **Le téléphone et l'ordinateur se retrouvent sur des réseaux différents** : certains répéteurs créent leur propre réseau (autre nom, ou autre plage d'adresses comme `192.168.10.x` au lieu de `192.168.1.x`). Connecte les deux au même.
+- Garde le téléphone près d'un répéteur ; désactive l'*économie d'énergie Wi-Fi* ou le *Wi-Fi adaptatif* du téléphone s'il en a un.
+
 ## La page reste blanche juste après le scan, mais marche quand je tape l'adresse dans Chrome
 
 L'appareil photo a ouvert le lien dans sa visionneuse intégrée, qui ne sait pas afficher l'avertissement de certificat. Dans l'appareil photo ou Google Lens, choisis **Ouvrir dans Chrome** (menu ⋮), ou recopie l'adresse affichée par Tapis dans Chrome.

@@ -8,7 +8,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 // ---------- i18n ----------
 const STR = {
   en: {
-    connecting: 'Connecting…', settings: 'Settings', speed: 'Pointer speed', accel: 'Acceleration',
+    connecting: 'Connecting…', reconnecting: 'Reconnecting…', settings: 'Settings', speed: 'Pointer speed', accel: 'Acceleration',
     scroll: 'Scroll speed', natural: 'Natural scrolling', inertia: 'Scroll inertia', tap: 'Tap to click',
     haptic: 'Vibration feedback', fullscreen: 'Full screen', cert: 'Download certificate',
     language: 'Language', langAuto: 'Automatic (phone language)',
@@ -19,7 +19,7 @@ const STR = {
     notPairedT: 'Not paired', notPaired: 'Scan the QR code shown by Tapis on your computer.\nIn the Tapis window, type p then Enter to show a new code.',
     badPairT: 'Pairing failed', badPair: 'This code was already used or has expired.\nIn the Tapis window, type p then Enter, and scan the new code.',
     revokedT: 'Phone not paired anymore', revoked: 'This phone was unpaired from the computer.\nScan a new pairing QR code to reconnect.',
-    offlineT: 'Computer unreachable', offline: 'Check that Tapis is running and that both devices are on the same Wi-Fi network.\nIf a VPN is active on this phone, allow local network access in its settings or turn it off.',
+    offlineT: 'Computer unreachable', offline: 'Still trying to reconnect. Check that Tapis is running and that both devices are on the same Wi-Fi network.\nIf a VPN is active on this phone, allow local network access in its settings or turn it off.',
     forgetQ: 'Forget this computer? You will need to scan a QR code again.',
     tabPad: 'Trackpad', tabMedia: 'Media', tabSystem: 'Computer', holdHint: 'Hold a button to confirm',
     lock: 'Lock the computer', sleep: 'Put to sleep', autofs: 'Full screen automatically',
@@ -28,7 +28,7 @@ const STR = {
     refusedT: 'Pairing refused', refused: 'The pairing was refused on the computer (or nobody answered within a minute).\nType p in the Tapis window to try again.',
   },
   fr: {
-    connecting: 'Connexion…', settings: 'Réglages', speed: 'Vitesse du pointeur', accel: 'Accélération',
+    connecting: 'Connexion…', reconnecting: 'Reconnexion…', settings: 'Réglages', speed: 'Vitesse du pointeur', accel: 'Accélération',
     scroll: 'Vitesse de défilement', natural: 'Défilement naturel', inertia: 'Inertie du défilement',
     tap: 'Toucher pour cliquer', haptic: 'Vibrations', fullscreen: 'Plein écran', cert: 'Télécharger le certificat',
     language: 'Langue', langAuto: 'Automatique (langue du téléphone)',
@@ -39,7 +39,7 @@ const STR = {
     notPairedT: 'Pas encore appairé', notPaired: 'Scanne le QR code affiché par Tapis sur ton ordinateur.\nDans la fenêtre Tapis, tape p puis Entrée pour afficher un nouveau code.',
     badPairT: 'Appairage refusé', badPair: 'Ce code a déjà servi ou a expiré.\nDans la fenêtre Tapis, tape p puis Entrée et scanne le nouveau code.',
     revokedT: 'Téléphone désappairé', revoked: 'Ce téléphone a été retiré de l’ordinateur.\nScanne un nouveau QR code pour te reconnecter.',
-    offlineT: 'Ordinateur injoignable', offline: 'Vérifie que Tapis tourne et que les deux appareils sont sur le même Wi-Fi.\nSi un VPN est actif sur ce téléphone, autorise l’accès au réseau local dans ses réglages ou désactive-le.',
+    offlineT: 'Ordinateur injoignable', offline: 'Nouvelle tentative en continu. Vérifie que Tapis tourne et que les deux appareils sont sur le même Wi-Fi.\nSi un VPN est actif sur ce téléphone, autorise l’accès au réseau local dans ses réglages ou désactive-le.',
     forgetQ: 'Oublier cet ordinateur ? Il faudra rescanner un QR code.',
     tabPad: 'Trackpad', tabMedia: 'Médias', tabSystem: 'Ordinateur', holdHint: 'Maintiens un bouton pour confirmer',
     lock: 'Verrouiller l’ordinateur', sleep: 'Mettre en veille', autofs: 'Plein écran automatique',
@@ -93,7 +93,6 @@ const haptic = (ms = 8) => { if (settings.haptic && navigator.vibrate) navigator
 let ws = null;
 let connected = false;
 let fatal = false;
-let retryDelay = 500;
 let retryTimer = null;
 let pairToken = null;
 
@@ -143,9 +142,72 @@ async function deviceName() {
   return 'Browser';
 }
 
+// Connection to the computer. Built for flaky Wi-Fi (repeaters, mesh):
+//  - a heartbeat detects a dead connection within a few seconds (a phone
+//    moving to another repeater often leaves a "zombie" connection that the
+//    browser would only notice after minutes);
+//  - reconnection is immediate, then retried every second or two, forever;
+//  - keys and text typed during a short outage are sent after reconnecting;
+//  - the screen is only covered after a long outage.
+const HEARTBEAT_MS = 2000;   // ping interval
+const DEAD_MS = 5500;        // no message for this long: the connection is dead
+const CONNECT_TIMEOUT = 4000;
+const QUEUE_MAX_AGE = 20000; // keys typed during an outage are kept this long
+let lastRx = 0;
+let heartbeat = 0;
+let connectTimer = 0;
+let offlineSince = 0;
+let attempt = 0;
+// Keystrokes are numbered; the computer acknowledges them. After a
+// connection loss, unacknowledged ones are sent again (the computer ignores
+// those it already typed), so nothing is lost and nothing is doubled.
+const streamId = (() => {
+  const b = new Uint8Array(9);
+  crypto.getRandomValues(b);
+  return btoa(String.fromCharCode(...b)).replace(/[+/=]/g, (c) => ({ '+': '-', '/': '_', '=': '' }[c]));
+})();
+let seq = 0;
+let unacked = []; // { q, at, obj }
+function acknowledge(q) {
+  if (typeof q !== 'number') return;
+  if (q > seq) seq = q;
+  unacked = unacked.filter((u) => u.q > q);
+}
+
+function scheduleReconnect() {
+  clearTimeout(retryTimer);
+  if (fatal || document.visibilityState !== 'visible') return;
+  const delays = [0, 300, 700, 1000, 1500, 2000];
+  retryTimer = setTimeout(connect, delays[Math.min(attempt, delays.length - 1)]);
+  attempt++;
+}
+
+function dropConnection() {
+  // Abandon the socket without waiting for the (possibly very slow) close.
+  const old = ws;
+  ws = null;
+  if (old) {
+    old.onopen = old.onmessage = old.onerror = old.onclose = null;
+    try { old.close(); } catch { /* ignore */ }
+  }
+  clearInterval(heartbeat);
+  clearTimeout(connectTimer);
+  if (connected) {
+    connected = false;
+    offlineSince = Date.now();
+    showNowPlaying(null);
+    if (dragging) dragging = false; // the computer releases buttons itself
+  }
+  if (!fatal) {
+    setStatus('wait', t('reconnecting'));
+    if (offlineSince && Date.now() - offlineSince > 20000) overlay('offlineT', 'offline');
+    scheduleReconnect();
+  }
+}
+
 function connect() {
   clearTimeout(retryTimer);
-  if (ws && ws.readyState <= 1) return;
+  if (ws) return;
   const device = load('tapis.device', null);
   if (!pairToken && !device) {
     fatal = true;
@@ -153,18 +215,24 @@ function connect() {
     overlay('notPairedT', 'notPaired');
     return;
   }
-  setStatus('wait', t('connecting'));
-  ws = new WebSocket(`wss://${location.host}/ws`);
-  ws.onopen = async () => {
-    retryDelay = 500;
+  if (!offlineSince) setStatus('wait', t('connecting'));
+  if (!offlineSince) offlineSince = Date.now();
+  const sock = new WebSocket(`wss://${location.host}/ws`);
+  ws = sock;
+  connectTimer = setTimeout(() => { if (ws === sock && !connected) dropConnection(); }, CONNECT_TIMEOUT);
+  sock.onopen = async () => {
+    lastRx = Date.now();
     if (pairToken) {
-      ws.send(JSON.stringify({ t: 'pair', token: pairToken, name: await deviceName() }));
+      sock.send(JSON.stringify({ t: 'pair', token: pairToken, name: await deviceName(), sid: streamId }));
       pairToken = null;
+      clearTimeout(connectTimer); // waiting for the approval on the computer can take a while
     } else {
-      ws.send(JSON.stringify({ t: 'auth', id: device.id, key: device.key }));
+      sock.send(JSON.stringify({ t: 'auth', id: device.id, key: device.key, sid: streamId }));
     }
   };
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    if (ws !== sock) return;
+    lastRx = Date.now();
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     switch (msg.t) {
@@ -177,6 +245,9 @@ function connect() {
       case 'media':
         showNowPlaying(msg);
         break;
+      case 'pong':
+        acknowledge(msg.q);
+        break;
       case 'focus':
         computerFocus(!!msg.edit);
         break;
@@ -184,12 +255,22 @@ function connect() {
         toast(t(msg.a === 'lock' ? 'lockDone' : 'sleepDone'));
         break;
       case 'ok':
+        clearTimeout(connectTimer);
         connected = true;
         fatal = false;
+        attempt = 0;
+        offlineSince = 0;
         overlay(null);
         setStatus('ok', msg.host || 'Tapis');
         requestWakeLock();
         sendPrefs();
+        restoreAfterReconnect(msg.q);
+        clearInterval(heartbeat);
+        heartbeat = setInterval(() => {
+          if (ws !== sock) return;
+          if (Date.now() - lastRx > DEAD_MS) { dropConnection(); return; }
+          rawSend({ t: 'ping' });
+        }, HEARTBEAT_MS);
         break;
       case 'error':
         fatal = true;
@@ -200,36 +281,64 @@ function connect() {
         break;
     }
   };
-  ws.onclose = () => {
-    connected = false;
-    showNowPlaying(null);
-    ws = null;
-    if (fatal) return;
-    setStatus('bad', t('connecting'));
-    if (retryDelay > 4000) overlay('offlineT', 'offline');
-    retryTimer = setTimeout(connect, retryDelay);
-    retryDelay = Math.min(retryDelay * 2, 8000);
-  };
+  sock.onerror = () => { if (ws === sock) dropConnection(); };
+  sock.onclose = () => { if (ws === sock) dropConnection(); };
 }
 
+function rawSend(obj) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+
+// Messages worth sending late (what was typed). Pointer motion, scrolling
+// and held buttons are not replayed: they would be wrong after a pause.
+const QUEUEABLE = new Set(['key', 'text']);
+
 function send(obj) {
-  if (connected && ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+  if (QUEUEABLE.has(obj.t)) {
+    obj = { ...obj, q: ++seq };
+    unacked.push({ q: obj.q, at: Date.now(), obj });
+    if (unacked.length > 500) unacked.shift();
+  }
+  if (connected && ws && ws.readyState === 1) {
+    ws.send(JSON.stringify(obj));
+    return;
+  }
+  if (!ws && !fatal) { attempt = 0; connect(); }
+}
+
+function restoreAfterReconnect(ackQ) {
+  // The computer released held modifiers when the old connection died.
+  for (const k in mods) if (mods[k] === 2) rawSend({ t: 'keydown', k });
+  acknowledge(ackQ);
+  // Older keystrokes are dropped: typing them long after would surprise.
+  const now = Date.now();
+  unacked = unacked.filter((u) => now - u.at <= QUEUE_MAX_AGE);
+  for (const u of unacked) rawSend(u.obj);
 }
 
 $('#ov-retry').addEventListener('click', () => {
   fatal = false;
-  retryDelay = 500;
+  attempt = 0;
   overlay(null);
-  connect();
+  dropConnection();
 });
+function wakeUp() {
+  if (fatal || document.visibilityState !== 'visible') return;
+  if (!ws) { attempt = 0; connect(); }
+  else if (connected && Date.now() - lastRx > DEAD_MS) dropConnection();
+  else if (connected) rawSend({ t: 'ping' }); // check the link right away
+}
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
-    if (!ws && !fatal) { retryDelay = 500; connect(); }
+    wakeUp();
     requestWakeLock();
   } else {
     releaseAll();
   }
 });
+window.addEventListener('online', () => { attempt = 0; if (connected) dropConnection(); else wakeUp(); });
+window.addEventListener('pageshow', wakeUp);
+window.addEventListener('focus', wakeUp);
 
 let wakeLock = null;
 async function requestWakeLock() {
@@ -316,7 +425,23 @@ function movePointer(dx, dy, dt) {
   rem.y += dy * gain;
   const ix = Math.trunc(rem.x), iy = Math.trunc(rem.y);
   rem.x -= ix; rem.y -= iy;
-  if ((ix || iy) && ws && ws.bufferedAmount < 32768) send({ t: 'move', x: ix, y: iy });
+  if (ix || iy) { pending.mx += ix; pending.my += iy; schedulePending(); }
+}
+
+// Motion is grouped and sent once per displayed frame: fewer, slightly
+// larger messages hold up much better on a busy Wi-Fi. If the network is
+// congested, motion is kept here and merged instead of piling up.
+const pending = { mx: 0, my: 0, sx: 0, sy: 0, frame: 0 };
+function schedulePending() {
+  if (!pending.frame) pending.frame = requestAnimationFrame(flushPending);
+}
+function flushPending() {
+  pending.frame = 0;
+  if (!connected || !ws) { pending.mx = pending.my = pending.sx = pending.sy = 0; return; }
+  if (ws.bufferedAmount > 8192) { schedulePending(); return; }
+  if (pending.mx || pending.my) send({ t: 'move', x: pending.mx, y: pending.my });
+  if (pending.sx || pending.sy) send({ t: 'scroll', x: pending.sx, y: pending.sy });
+  pending.mx = pending.my = pending.sx = pending.sy = 0;
 }
 
 function scrollBy(fdx, fdy) {
@@ -327,10 +452,11 @@ function scrollBy(fdx, fdy) {
   rem.sy += fdy * k * dir;
   const ix = Math.trunc(rem.sx), iy = Math.trunc(rem.sy);
   rem.sx -= ix; rem.sy -= iy;
-  if (ix || iy) send({ t: 'scroll', x: ix, y: iy });
+  if (ix || iy) { pending.sx += ix; pending.sy += iy; schedulePending(); }
 }
 
 function click(button) {
+  if (pending.frame) { cancelAnimationFrame(pending.frame); flushPending(); }
   const held = armedMods();
   held.forEach((k) => send({ t: 'keydown', k }));
   send({ t: 'btn', b: button, a: 'click' });
@@ -376,6 +502,7 @@ pad.addEventListener('touchmove', (e) => {
   if (fingers === 1) {
     if (g.nearTap && !dragging && g.moved > 6) {
       dragging = true;
+      if (pending.frame) { cancelAnimationFrame(pending.frame); flushPending(); }
       send({ t: 'btn', b: 'left', a: 'down' });
       haptic(12);
     }
@@ -396,6 +523,7 @@ function touchEnd(e) {
   pad.classList.remove('active');
   if (dragging) {
     dragging = false;
+    if (pending.frame) { cancelAnimationFrame(pending.frame); flushPending(); }
     send({ t: 'btn', b: 'left', a: 'up' });
     lastTapEnd = -Infinity;
   } else if (g.moved < 10 && dur < 260 && settings.tap) {

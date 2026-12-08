@@ -164,6 +164,20 @@ func main() {
 		cfg.ConfirmPairing = desktopConfirm // Linux without a terminal: a dialog box
 	}
 	cfg.OnSessionsChanged = func() { trayRefresh() }
+	var srvRef *server.Server
+	cfg.OnAddressChanged = func() {
+		if srvRef == nil {
+			return
+		}
+		urls := srvRef.URLs()
+		if gui {
+			guiAddressChanged(urls)
+		} else {
+			fmt.Println("\nThe network changed. Tapis is now at:", strings.Join(urls, "  "))
+			fmt.Println("Phones paired on the old address must scan a new code (type p).")
+		}
+		trayRefresh()
+	}
 	if gui {
 		cfg.OnPairingUsed = guiPairingUsed
 	}
@@ -171,6 +185,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	srvRef = srv
 	if gui {
 		runGUI(srv, logger, *port, *dir, *pair, *noFW)
 		return

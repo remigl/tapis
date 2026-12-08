@@ -14,6 +14,7 @@
 - **A real trackpad.** Pointer acceleration, tap to click, two-finger scroll with inertia, two-finger tap for right click, tap-and-drag, three-finger tap for middle click.
 - **Media remote.** Big previous / play-pause / next and volume buttons in their own tab, with the title of what is playing (YouTube video, song, film…).
 - **Computer controls.** Lock the computer or put it to sleep (hold to confirm).
+- **Robust on busy Wi-Fi.** Built for repeaters and mesh networks: a lost connection is detected in about 5 seconds and restored in 1 to 2, nothing you type is lost or typed twice, and Tapis follows a change of the computer's address without restarting.
 - **Smooth.** Pointer motion is interpolated on the computer, so it glides even on 144 Hz screens. Full screen in one tap.
 - **Keyboard opens by itself** when you click a text field on the computer (Windows). App in English or French, your choice.
 - **Your phone's own keyboard.** Works with predictive and swipe typing (Gboard, SwiftKey, Samsung), accents and emoji, plus a bar with Esc, Tab, Ctrl/Alt/Win/Shift, arrows, F-keys, media and volume keys.

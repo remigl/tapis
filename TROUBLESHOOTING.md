@@ -59,6 +59,14 @@ Each new phone must be approved on the computer: answer **Yes** in the dialog (W
 
 Lock uses `loginctl lock-session` (or `xdg-screensaver lock`) and sleep uses `systemctl suspend`. Check that they work when typed in a terminal; some desktops need a screen locker to be installed.
 
+## The connection drops from time to time (repeaters, mesh Wi-Fi)
+
+When the phone moves from one repeater to another, the connection dies silently. Tapis detects it within about 5 seconds and reconnects by itself (the dot turns orange, then green); what you typed meanwhile is sent afterwards, exactly once. If drops are frequent:
+
+- **The computer's address changed** (the router gave it a new one): Tapis follows automatically, but the phone must scan a new QR code, since its pairing is linked to the address. To avoid it, ask whoever manages the router to **reserve an address** for the computer (*DHCP reservation* / *static lease*).
+- **The phone and the computer end up on different networks**: some repeaters create their own network (another name, or another address range such as `192.168.10.x` instead of `192.168.1.x`). Connect both to the same one.
+- Keep the phone near a repeater; turn off *Wi-Fi power saving* or *Adaptive Wi-Fi* on the phone if it has one.
+
 ## The page stays white right after scanning, but works when typed in Chrome
 
 The camera app opened the link in its built-in viewer, which cannot show the certificate warning. In the camera or Google Lens, choose **Open in Chrome** (⋮ menu), or copy the address shown by Tapis into Chrome.

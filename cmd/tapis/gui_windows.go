@@ -44,6 +44,14 @@ func guiConfirm(name, ip, code string) bool {
 
 func guiPairingUsed() { winui.CloseQR() }
 
+func guiAddressChanged(urls []string) {
+	if len(urls) == 0 {
+		return
+	}
+	winui.Notify("Tapis", tr("Le réseau a changé. Nouvelle adresse : ", "The network changed. New address: ")+urls[0]+
+		tr("\nClique sur l'icône pour afficher le QR code.", "\nClick the icon to show the QR code."))
+}
+
 func lockscreenEnabled() bool { return lockscreen.Installed() }
 
 func setLockscreen(on bool) error {

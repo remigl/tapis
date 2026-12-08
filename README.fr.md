@@ -14,6 +14,7 @@
 - **Un vrai trackpad.** Accélération du pointeur, toucher pour cliquer, défilement à deux doigts avec inertie, clic droit à deux doigts, glisser-déposer, clic milieu à trois doigts.
 - **Télécommande média.** Gros boutons précédent / lecture-pause / suivant et volume dans leur propre onglet, avec le titre de ce qui se lit (vidéo YouTube, musique, film…).
 - **Contrôle de l'ordinateur.** Verrouiller ou mettre en veille (maintenir pour confirmer).
+- **Robuste sur un Wi-Fi chargé.** Conçu pour les répéteurs et les réseaux mesh : une connexion perdue est détectée en 5 secondes environ et rétablie en 1 à 2, rien de ce que tu tapes n'est perdu ni tapé deux fois, et Tapis suit un changement d'adresse de l'ordinateur sans redémarrer.
 - **Fluide.** Le mouvement du pointeur est interpolé sur l'ordinateur : il glisse même sur un écran 144 Hz. Plein écran en un toucher.
 - **Le clavier s'ouvre tout seul** quand tu cliques dans un champ de texte sur l'ordinateur (Windows). Appli en français ou en anglais, au choix.
 - **Le clavier de ton téléphone.** Compatible avec la saisie prédictive et la saisie gestuelle (Gboard, SwiftKey, Samsung), les accents et les emoji, plus une barre avec Échap, Tab, Ctrl/Alt/Win/Maj, flèches, touches F, médias et volume.

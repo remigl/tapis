@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -59,6 +60,8 @@ type Config struct {
 	Focus focus.Probe
 	// OnSessionsChanged is called when a phone connects or disconnects.
 	OnSessionsChanged func()
+	// OnAddressChanged is called when the computer's address changes.
+	OnAddressChanged func()
 }
 
 // Server serves the phone web app and the control WebSocket.
@@ -82,6 +85,7 @@ type Server struct {
 	pairFails   int
 	conns       int
 	connsByIP   map[string]int
+	seqs        map[string]uint64 // last keystroke number per device/page
 	notes       map[string]time.Time
 	sessions    map[*session]struct{}
 	rawConns    int
@@ -137,7 +141,8 @@ func (s *Server) NewPairing() []string {
 	s.pairExpires = time.Now().Add(pairingTTL)
 	s.pairFails = 0
 	var urls []string
-	for _, ip := range s.IPs {
+	_, ips := s.served()
+	for _, ip := range ips {
 		urls = append(urls, s.baseURL(ip)+"/#pair="+s.pairToken)
 	}
 	if len(urls) == 0 {
@@ -153,7 +158,8 @@ func (s *Server) baseURL(ip net.IP) string {
 // URLs returns the base URLs the server can be reached at.
 func (s *Server) URLs() []string {
 	var u []string
-	for _, ip := range s.IPs {
+	_, ips := s.served()
+	for _, ip := range ips {
 		u = append(u, s.baseURL(ip))
 	}
 	return u
@@ -166,14 +172,24 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("/ca.crt", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
 		w.Header().Set("Content-Disposition", `attachment; filename="tapis-ca.crt"`)
-		w.Write(s.Identity.CAPEM)
+		s.netMu.Lock()
+		ca := s.Identity.CAPEM
+		s.netMu.Unlock()
+		w.Write(ca)
 	})
 	mux.Handle("/", http.FileServer(http.FS(s.cfg.Web)))
 
 	tlsConf := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{s.Identity.TLS},
-		NextProtos:   []string{"http/1.1"},
+		MinVersion: tls.VersionTLS13,
+		// The certificate is renewed if the computer's address changes.
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			s.served() // refreshes the addresses (and the certificate) if needed
+			s.netMu.Lock()
+			defer s.netMu.Unlock()
+			c := s.Identity.TLS
+			return &c, nil
+		},
+		NextProtos: []string{"http/1.1"},
 	}
 	srv := &http.Server{
 		Handler: s.guard(mux),
@@ -394,12 +410,38 @@ func IsLocal(ip net.IP) bool {
 func (s *Server) served() ([]*net.IPNet, []net.IP) {
 	s.netMu.Lock()
 	defer s.netMu.Unlock()
-	if time.Since(s.netsLoaded) < 15*time.Second && s.netsLoaded.After(time.Time{}) {
+	if time.Since(s.netsLoaded) < 5*time.Second && s.netsLoaded.After(time.Time{}) {
 		return s.nets, s.ownIPs
 	}
 	s.nets, s.ownIPs = servedNets()
 	s.netsLoaded = time.Now()
+	if s.cfg.Dir != "" && !sameIPs(s.ownIPs, s.IPs) {
+		// The computer got a new address (Wi-Fi change, new lease from the
+		// router): renew the certificate so the new address works at once.
+		if id, err := certs.Load(s.cfg.Dir, s.ownIPs); err == nil {
+			s.Identity = id
+			s.cfg.Log.Printf("network changed: Tapis is now at %v", s.ownIPs)
+		} else {
+			s.cfg.Log.Printf("network changed, but the certificate could not be renewed: %v", err)
+		}
+		s.IPs = s.ownIPs
+		if s.cfg.OnAddressChanged != nil {
+			go s.cfg.OnAddressChanged()
+		}
+	}
 	return s.nets, s.ownIPs
+}
+
+func sameIPs(a, b []net.IP) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !a[i].Equal(b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func servedNets() ([]*net.IPNet, []net.IP) {
@@ -465,7 +507,10 @@ func (s *Server) validHost(hostport string) bool {
 		return false
 	}
 	host = strings.ToLower(host)
-	return host == "localhost" || host == s.Identity.LeafCert.Subject.CommonName
+	s.netMu.Lock()
+	cn := s.Identity.LeafCert.Subject.CommonName
+	s.netMu.Unlock()
+	return host == "localhost" || host == cn
 }
 
 // guard rejects non-local clients and adds security headers.
@@ -637,14 +682,85 @@ type message struct {
 	Key   string   `json:"key,omitempty"`
 	Name  string   `json:"name,omitempty"`
 	Focus bool     `json:"focus,omitempty"`
+	// Q numbers keystrokes so that, after a connection loss, the phone can
+	// resend what was not acknowledged without anything being typed twice.
+	Q   uint64 `json:"q,omitempty"`
+	SID string `json:"sid,omitempty"` // identifies the page's keystroke stream
 }
 
 type session struct {
 	conn      *ws.Conn
+	ip        string
+	stream    string       // device/page keystroke stream ("" for old clients)
+	lastRx    atomic.Int64 // unix milliseconds of the last message received
 	dev       store.Device
 	buttons   map[input.Button]bool
 	keys      map[string]bool
 	wantFocus bool // guarded by Server.mu
+}
+
+// staleAfter is how long a session may stay silent before it is
+// considered dead when a replacement arrives (the app pings every 2 s).
+const (
+	staleAfter     = 3500 * time.Millisecond
+	sessionTimeout = 15 * time.Second
+)
+
+// evictStale closes the sessions matching match that have been silent for
+// longer than staleAfter, then waits up to wait for them to finish.
+func (s *Server) evictStale(match func(*session) bool, wait time.Duration) {
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	var victims []*session
+	for sess := range s.sessions {
+		if match(sess) && now-sess.lastRx.Load() > staleAfter.Milliseconds() {
+			victims = append(victims, sess)
+		}
+	}
+	s.mu.Unlock()
+	for _, v := range victims {
+		s.cfg.Log.Printf("%s: closing a dead connection (Wi-Fi change?)", v.dev.Name)
+		v.conn.Close()
+	}
+	deadline := time.Now().Add(wait)
+	for len(victims) > 0 && time.Now().Before(deadline) {
+		s.mu.Lock()
+		left := 0
+		for _, v := range victims {
+			if _, ok := s.sessions[v]; ok {
+				left++
+			}
+		}
+		s.mu.Unlock()
+		if left == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// ackedSeq returns the last keystroke number processed for a stream.
+func (s *Server) ackedSeq(stream string) uint64 {
+	if stream == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seqs[stream]
+}
+
+// acceptSeq records keystroke q of a stream; false if it was already seen.
+func (s *Server) acceptSeq(stream string, q uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seqs == nil || len(s.seqs) > maxTracked {
+		s.seqs = map[string]uint64{}
+	}
+	if q <= s.seqs[stream] {
+		return false
+	}
+	s.seqs[stream] = q
+	return true
 }
 
 func (s *Server) send(c *ws.Conn, v any) {
@@ -664,6 +780,24 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	if s.connsByIP[ip] >= maxConnsPerIP || s.conns >= maxConns {
+		// A phone that moved to another Wi-Fi repeater leaves dead
+		// connections behind: drop those before refusing a new one.
+		s.mu.Unlock()
+		s.evictStale(func(sess *session) bool { return sess.ip == ip }, time.Second)
+		// Their slots are freed when their handlers return.
+		for i := 0; i < 50; i++ {
+			s.mu.Lock()
+			if s.connsByIP[ip] < maxConnsPerIP && s.conns < maxConns {
+				break
+			}
+			s.mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+			if i == 49 {
+				s.mu.Lock()
+			}
+		}
+	}
 	if s.conns >= maxConns || s.connsByIP[ip] >= maxConnsPerIP {
 		s.mu.Unlock()
 		http.Error(w, "too many connections", http.StatusServiceUnavailable)
@@ -735,9 +869,17 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.succeed(ip)
-	s.send(conn, map[string]string{"t": "ok", "host": s.hostname, "os": runtime.GOOS})
+	stream := ""
+	if sid := m.SID; len(sid) >= 8 && len(sid) <= 32 {
+		stream = dev.ID + "/" + sid
+	}
+	s.send(conn, map[string]any{"t": "ok", "host": s.hostname, "os": runtime.GOOS, "q": s.ackedSeq(stream)})
 
-	sess := &session{conn: conn, dev: dev, buttons: map[input.Button]bool{}, keys: map[string]bool{}}
+	// The same phone reconnecting: its previous connection is dead (or
+	// about to be), so close it now. This releases anything it held.
+	s.evictStale(func(o *session) bool { return o.dev.ID == dev.ID }, 0)
+	sess := &session{conn: conn, ip: ip, dev: dev, stream: stream, buttons: map[input.Button]bool{}, keys: map[string]bool{}}
+	sess.lastRx.Store(time.Now().UnixMilli())
 	s.mu.Lock()
 	s.sessions[sess] = struct{}{}
 	s.startMediaLocked()
@@ -786,11 +928,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		conn.SetReadDeadline(time.Now().Add(45 * time.Second))
+		// The app sends a heartbeat every 2 s: 15 s of silence means the
+		// connection is dead (phone out of range, Wi-Fi roaming…).
+		conn.SetReadDeadline(time.Now().Add(sessionTimeout))
 		raw, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
+		sess.lastRx.Store(time.Now().UnixMilli())
 		var m message
 		if json.Unmarshal(raw, &m) != nil {
 			continue
@@ -919,6 +1064,11 @@ func clamp(v, lim int) int {
 
 func (s *Server) dispatch(sess *session, m *message) error {
 	in := s.cfg.Injector
+	if (m.T == "key" || m.T == "text") && m.Q > 0 && sess.stream != "" {
+		if !s.acceptSeq(sess.stream, m.Q) {
+			return nil // already typed before the connection was lost
+		}
+	}
 	if m.T == "move" {
 		return s.mover.Add(clamp(m.X, 4000), clamp(m.Y, 4000))
 	}
@@ -995,7 +1145,7 @@ func (s *Server) dispatch(sess *session, m *message) error {
 		}
 		return in.Type(string(r))
 	case "ping":
-		s.send(sess.conn, map[string]string{"t": "pong"})
+		s.send(sess.conn, map[string]any{"t": "pong", "q": s.ackedSeq(sess.stream)})
 		return nil
 	case "prefs":
 		s.mu.Lock()
