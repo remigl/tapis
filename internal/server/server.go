@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,7 +178,11 @@ func (s *Server) Run(ctx context.Context) error {
 		s.netMu.Unlock()
 		w.Write(ca)
 	})
-	mux.Handle("/", http.FileServer(http.FS(s.cfg.Web)))
+	site, err := newStaticSite(s.cfg.Web)
+	if err != nil {
+		return err
+	}
+	mux.Handle("/", site)
 
 	tlsConf := &tls.Config{
 		MinVersion: tls.VersionTLS13,
@@ -542,7 +547,6 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), interest-cohort=()")
-		h.Set("Cache-Control", "no-cache")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -699,21 +703,55 @@ type session struct {
 	wantFocus bool // guarded by Server.mu
 }
 
-// staleAfter is how long a session may stay silent before it is
-// considered dead when a replacement arrives (the app pings every 2 s).
+// The app sends a heartbeat every 2 s while it is used, and every 10 s
+// when it is idle (to save network and battery).
 const (
-	staleAfter     = 3500 * time.Millisecond
-	sessionTimeout = 15 * time.Second
+	// staleAfter: a session silent for this long is dead if a replacement
+	// arrives (the same page reconnecting replaces its session at once).
+	staleAfter = 12 * time.Second
+	// sessionTimeout: a session silent for this long is closed.
+	sessionTimeout = 35 * time.Second
 )
+
+// Binary messages (little endian). Pointer motion, scrolling, text and
+// the heartbeat are sent this way: 5 bytes for a movement instead of ~25.
+const (
+	binMove   = 0x01 // int16 dx, int16 dy
+	binScroll = 0x02 // int16 dx, int16 dy
+	binText   = 0x03 // uint32 keystroke number, UTF-8 text
+	binPing   = 0x04 // (nothing)
+	binPong   = 0x84 // uint32 last keystroke number received
+)
+
+// decodeBinary turns a binary message into its JSON equivalent, which then
+// goes through exactly the same checks.
+func decodeBinary(b []byte, m *message) bool {
+	switch {
+	case len(b) == 5 && (b[0] == binMove || b[0] == binScroll):
+		m.T = map[byte]string{binMove: "move", binScroll: "scroll"}[b[0]]
+		m.X = int(int16(binary.LittleEndian.Uint16(b[1:])))
+		m.Y = int(int16(binary.LittleEndian.Uint16(b[3:])))
+		return true
+	case len(b) >= 5 && b[0] == binText:
+		m.T = "text"
+		m.Q = uint64(binary.LittleEndian.Uint32(b[1:]))
+		m.S = strings.ToValidUTF8(string(b[5:]), "")
+		return true
+	case len(b) == 1 && b[0] == binPing:
+		m.T = "ping"
+		return true
+	}
+	return false
+}
 
 // evictStale closes the sessions matching match that have been silent for
 // longer than staleAfter, then waits up to wait for them to finish.
-func (s *Server) evictStale(match func(*session) bool, wait time.Duration) {
+func (s *Server) evictStale(match, always func(*session) bool, wait time.Duration) {
 	now := time.Now().UnixMilli()
 	s.mu.Lock()
 	var victims []*session
 	for sess := range s.sessions {
-		if match(sess) && now-sess.lastRx.Load() > staleAfter.Milliseconds() {
+		if match(sess) && (now-sess.lastRx.Load() > staleAfter.Milliseconds() || (always != nil && always(sess))) {
 			victims = append(victims, sess)
 		}
 	}
@@ -784,7 +822,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		// A phone that moved to another Wi-Fi repeater leaves dead
 		// connections behind: drop those before refusing a new one.
 		s.mu.Unlock()
-		s.evictStale(func(sess *session) bool { return sess.ip == ip }, time.Second)
+		s.evictStale(func(sess *session) bool { return sess.ip == ip }, nil, time.Second)
 		// Their slots are freed when their handlers return.
 		for i := 0; i < 50; i++ {
 			s.mu.Lock()
@@ -877,7 +915,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	// The same phone reconnecting: its previous connection is dead (or
 	// about to be), so close it now. This releases anything it held.
-	s.evictStale(func(o *session) bool { return o.dev.ID == dev.ID }, 0)
+	s.evictStale(func(o *session) bool { return o.dev.ID == dev.ID }, func(o *session) bool {
+		return stream != "" && o.stream == stream // the same page reconnecting
+	}, 0)
 	sess := &session{conn: conn, ip: ip, dev: dev, stream: stream, buttons: map[input.Button]bool{}, keys: map[string]bool{}}
 	sess.lastRx.Store(time.Now().UnixMilli())
 	s.mu.Lock()
@@ -917,12 +957,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			case <-stop:
 				return
 			case <-t.C:
+				// No keepalive needed here: the phone's heartbeat does it.
 				if !s.Store.Exists(dev.ID) {
 					s.cfg.Log.Printf("%s was revoked, closing", dev.Name)
 					conn.Close()
 					return
 				}
-				conn.Ping()
 			}
 		}
 	}()
@@ -937,7 +977,19 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		sess.lastRx.Store(time.Now().UnixMilli())
 		var m message
-		if json.Unmarshal(raw, &m) != nil {
+		if len(raw) > 0 && raw[0] != '{' {
+			// Compact binary form of the frequent messages (see decodeBinary).
+			if !decodeBinary(raw, &m) {
+				continue
+			}
+			if m.T == "ping" {
+				var pong [5]byte
+				pong[0] = binPong
+				binary.LittleEndian.PutUint32(pong[1:], uint32(s.ackedSeq(sess.stream)))
+				sess.conn.WriteBinary(pong[:])
+				continue
+			}
+		} else if json.Unmarshal(raw, &m) != nil {
 			continue
 		}
 		if err := s.dispatch(sess, &m); err != nil {

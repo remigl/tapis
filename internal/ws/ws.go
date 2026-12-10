@@ -203,6 +203,9 @@ func (c *Conn) writeFrame(op byte, p []byte) error {
 	return nil
 }
 
+// WriteBinary sends a binary message.
+func (c *Conn) WriteBinary(p []byte) error { return c.writeFrame(opBin, p) }
+
 // WriteText sends a text message.
 func (c *Conn) WriteText(p []byte) error { return c.writeFrame(opText, p) }
 

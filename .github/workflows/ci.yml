@@ -35,6 +35,7 @@ jobs:
         run: |
           go test ./internal/ws/     -run '^$' -fuzz '^FuzzReadMessage$' -fuzztime 15s
           go test ./internal/server/ -run '^$' -fuzz '^FuzzDispatch$'    -fuzztime 15s
+          go test ./internal/server/ -run '^$' -fuzz '^FuzzBinary$'      -fuzztime 10s
           go test ./internal/qr/     -run '^$' -fuzz '^FuzzEncode$'      -fuzztime 10s
           go test ./internal/media/  -run '^$' -fuzz '^FuzzNormalize$'   -fuzztime 10s
           go test ./internal/input/  -run '^$' -fuzz '^FuzzLayouts$'     -fuzztime 10s

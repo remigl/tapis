@@ -99,8 +99,8 @@ func TestRoamingKeepsKeystrokesExactlyOnce(t *testing.T) {
 		}
 	}
 
-	// The phone changes repeater: c1 goes silent (not closed).
-	time.Sleep(staleAfter + 300*time.Millisecond)
+	// The phone changes repeater: c1 goes silent (not closed), and the same
+	// page reconnects: its old session must be replaced at once.
 	c2, _, ok := authed(t, addr, dev.ID, key, sid)
 	defer c2.Close()
 	if ok["q"] != float64(2) {
@@ -149,4 +149,40 @@ func TestDeadConnectionsDoNotBlockReconnection(t *testing.T) {
 	time.Sleep(staleAfter + 300*time.Millisecond)
 	c, _, _ := authed(t, addr, dev.ID, key, "page-final")
 	c.Close()
+}
+
+func TestBinaryMessages(t *testing.T) {
+	s, addr, events := startServerWith(t)
+	dev, key, _ := s.Store.Add("phone")
+	c, br, _ := authed(t, addr, dev.ID, key, "page-binary")
+	defer c.Close()
+	c.Write(maskedFrame(2, []byte{binMove, 0xFB, 0xFF, 0x07, 0x00}))      // move -5, 7
+	c.Write(maskedFrame(2, []byte{binScroll, 0x88, 0xFF, 0x00, 0x00}))    // scroll -120, 0
+	c.Write(maskedFrame(2, append([]byte{binText, 1, 0, 0, 0}, "é!"...))) // text #1
+	c.Write(maskedFrame(2, append([]byte{binText, 1, 0, 0, 0}, "é!"...))) // duplicate: ignored
+	c.Write(maskedFrame(2, []byte{0x7F, 1, 2}))                           // unknown: ignored
+	c.Write(maskedFrame(2, []byte{binPing}))
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		op, msg := readFrame(br)
+		if op == 0x82 && len(msg) == 5 && msg[0] == binPong {
+			if msg[1] != 1 {
+				t.Fatalf("pong acknowledges %d, want 1", msg[1])
+			}
+			break
+		}
+		if op == 0 {
+			t.Fatal("no binary pong")
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	ev := events.String()
+	for _, want := range []string{"move -5 7", "scroll -120 0", `type "é!"`} {
+		if !strings.Contains(ev, want) {
+			t.Errorf("missing %q in %q", want, ev)
+		}
+	}
+	if strings.Count(ev, "type") != 1 {
+		t.Errorf("duplicate text typed: %q", ev)
+	}
 }

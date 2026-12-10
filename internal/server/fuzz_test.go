@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/remigl/tapis/internal/input"
 	"github.com/remigl/tapis/internal/store"
@@ -45,5 +46,22 @@ func FuzzDispatch(f *testing.F) {
 			return // need a live connection; covered by the end-to-end tests
 		}
 		s.dispatch(sess, &m)
+	})
+}
+
+func FuzzBinary(f *testing.F) {
+	f.Add([]byte{binMove, 1, 0, 2, 0})
+	f.Add([]byte{binText, 9, 0, 0, 0, 0xff, 0xfe})
+	f.Add([]byte{binPing})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		var m message
+		if decodeBinary(b, &m) {
+			if m.X > 32767 || m.X < -32768 || len(m.S) > len(b) {
+				t.Fatalf("bad decode %+v", m)
+			}
+			if !utf8.ValidString(m.S) {
+				t.Fatal("invalid UTF-8 passed on")
+			}
+		}
 	})
 }

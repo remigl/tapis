@@ -149,8 +149,18 @@ async function deviceName() {
 //  - reconnection is immediate, then retried every second or two, forever;
 //  - keys and text typed during a short outage are sent after reconnecting;
 //  - the screen is only covered after a long outage.
-const HEARTBEAT_MS = 2000;   // ping interval
-const DEAD_MS = 5500;        // no message for this long: the connection is dead
+// Heartbeat: every 2 s while the app is used, every 10 s when idle (saves
+// network and battery). A ping left unanswered for 3.5 s while in use
+// (15 s when idle) means the connection is dead. Touching the screen after
+// a pause checks the link at once.
+const PING_ACTIVE = 2000, PING_IDLE = 10000;
+const DEAD_ACTIVE = 3500, DEAD_IDLE = 15000;
+const IDLE_AFTER = 20000;
+let lastInput = Date.now();
+let lastPing = 0;
+let pingOutstanding = 0; // time of the oldest unanswered ping (0: none)
+let probing = false;     // quick check after a pause: answer expected fast
+const DEAD_PROBE = 2000;
 const CONNECT_TIMEOUT = 4000;
 const QUEUE_MAX_AGE = 20000; // keys typed during an outage are kept this long
 let lastRx = 0;
@@ -218,6 +228,7 @@ function connect() {
   if (!offlineSince) setStatus('wait', t('connecting'));
   if (!offlineSince) offlineSince = Date.now();
   const sock = new WebSocket(`wss://${location.host}/ws`);
+  sock.binaryType = 'arraybuffer';
   ws = sock;
   connectTimer = setTimeout(() => { if (ws === sock && !connected) dropConnection(); }, CONNECT_TIMEOUT);
   sock.onopen = async () => {
@@ -233,6 +244,13 @@ function connect() {
   sock.onmessage = (ev) => {
     if (ws !== sock) return;
     lastRx = Date.now();
+    pingOutstanding = 0;
+    probing = false;
+    if (typeof ev.data !== 'string') { // binary pong: [0x84, uint32 ack]
+      const v = new DataView(ev.data);
+      if (v.byteLength === 5 && v.getUint8(0) === 0x84) acknowledge(v.getUint32(1, true));
+      return;
+    }
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     switch (msg.t) {
@@ -266,11 +284,9 @@ function connect() {
         sendPrefs();
         restoreAfterReconnect(msg.q);
         clearInterval(heartbeat);
-        heartbeat = setInterval(() => {
-          if (ws !== sock) return;
-          if (Date.now() - lastRx > DEAD_MS) { dropConnection(); return; }
-          rawSend({ t: 'ping' });
-        }, HEARTBEAT_MS);
+        lastPing = Date.now();
+        pingOutstanding = 0;
+        heartbeat = setInterval(() => { if (ws === sock) checkLink(); }, 500); // local timer only
         break;
       case 'error':
         fatal = true;
@@ -285,8 +301,58 @@ function connect() {
   sock.onclose = () => { if (ws === sock) dropConnection(); };
 }
 
+const PING = new Uint8Array([0x04]);
+function ping() {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(PING);
+  lastPing = Date.now();
+  if (!pingOutstanding) pingOutstanding = lastPing;
+}
+function checkLink() {
+  const now = Date.now();
+  const active = now - lastInput < IDLE_AFTER;
+  const limit = probing ? DEAD_PROBE : active ? DEAD_ACTIVE : DEAD_IDLE;
+  if (pingOutstanding && now - pingOutstanding > limit) { probing = false; dropConnection(); return; }
+  if (now - lastPing >= (active ? PING_ACTIVE : PING_IDLE)) ping();
+}
+// Called on every touch or key: after a pause, verify the link right away.
+function userActive() {
+  const now = Date.now();
+  const wasIdle = now - lastInput >= IDLE_AFTER;
+  lastInput = now;
+  if (connected && wasIdle) {
+    if (!pingOutstanding) ping();
+    probing = true;
+  }
+  else if (connected) checkLink();
+}
+document.addEventListener('pointerdown', userActive, { capture: true, passive: true });
+document.addEventListener('keydown', userActive, { capture: true, passive: true });
+
+// Compact binary encoding of the frequent messages (see server.go).
+const enc = new TextEncoder();
+const clamp16 = (v) => Math.max(-32768, Math.min(32767, v | 0));
+function encode(obj) {
+  if (obj.t === 'move' || obj.t === 'scroll') {
+    const b = new DataView(new ArrayBuffer(5));
+    b.setUint8(0, obj.t === 'move' ? 0x01 : 0x02);
+    b.setInt16(1, clamp16(obj.x || 0), true);
+    b.setInt16(3, clamp16(obj.y || 0), true);
+    return b.buffer;
+  }
+  if (obj.t === 'text' && obj.q) {
+    const s = enc.encode(obj.s);
+    const b = new Uint8Array(5 + s.length);
+    b[0] = 0x03;
+    new DataView(b.buffer).setUint32(1, obj.q, true);
+    b.set(s, 5);
+    return b;
+  }
+  return JSON.stringify(obj);
+}
+
 function rawSend(obj) {
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+  if (ws && ws.readyState === 1) ws.send(encode(obj));
 }
 
 // Messages worth sending late (what was typed). Pointer motion, scrolling
@@ -300,7 +366,7 @@ function send(obj) {
     if (unacked.length > 500) unacked.shift();
   }
   if (connected && ws && ws.readyState === 1) {
-    ws.send(JSON.stringify(obj));
+    ws.send(encode(obj));
     return;
   }
   if (!ws && !fatal) { attempt = 0; connect(); }
@@ -325,8 +391,7 @@ $('#ov-retry').addEventListener('click', () => {
 function wakeUp() {
   if (fatal || document.visibilityState !== 'visible') return;
   if (!ws) { attempt = 0; connect(); }
-  else if (connected && Date.now() - lastRx > DEAD_MS) dropConnection();
-  else if (connected) rawSend({ t: 'ping' }); // check the link right away
+  else if (connected) { lastInput = Date.now(); if (!pingOutstanding) ping(); probing = true; } // check the link right away
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -428,20 +493,28 @@ function movePointer(dx, dy, dt) {
   if (ix || iy) { pending.mx += ix; pending.my += iy; schedulePending(); }
 }
 
-// Motion is grouped and sent once per displayed frame: fewer, slightly
-// larger messages hold up much better on a busy Wi-Fi. If the network is
-// congested, motion is kept here and merged instead of piling up.
-const pending = { mx: 0, my: 0, sx: 0, sy: 0, frame: 0 };
+// Motion is sent at once, then at most every 12 ms (about 80 per second):
+// the first movement leaves without waiting, and quick touch events are
+// merged into one small message. If the network is congested, motion is
+// kept here and merged instead of piling up.
+const MOTION_GAP = 12;
+const pending = { mx: 0, my: 0, sx: 0, sy: 0, frame: 0, last: 0 };
 function schedulePending() {
-  if (!pending.frame) pending.frame = requestAnimationFrame(flushPending);
+  if (pending.frame) return;
+  const wait = MOTION_GAP - (performance.now() - pending.last);
+  if (wait <= 0) flushPending();
+  else pending.frame = setTimeout(flushPending, wait);
 }
 function flushPending() {
+  clearTimeout(pending.frame);
   pending.frame = 0;
   if (!connected || !ws) { pending.mx = pending.my = pending.sx = pending.sy = 0; return; }
-  if (ws.bufferedAmount > 8192) { schedulePending(); return; }
+  if (ws.bufferedAmount > 2048) { pending.frame = setTimeout(flushPending, MOTION_GAP); return; }
+  if (!(pending.mx || pending.my || pending.sx || pending.sy)) return;
   if (pending.mx || pending.my) send({ t: 'move', x: pending.mx, y: pending.my });
   if (pending.sx || pending.sy) send({ t: 'scroll', x: pending.sx, y: pending.sy });
   pending.mx = pending.my = pending.sx = pending.sy = 0;
+  pending.last = performance.now();
 }
 
 function scrollBy(fdx, fdy) {
@@ -456,7 +529,7 @@ function scrollBy(fdx, fdy) {
 }
 
 function click(button) {
-  if (pending.frame) { cancelAnimationFrame(pending.frame); flushPending(); }
+  if (pending.frame) flushPending();
   const held = armedMods();
   held.forEach((k) => send({ t: 'keydown', k }));
   send({ t: 'btn', b: button, a: 'click' });
@@ -502,7 +575,7 @@ pad.addEventListener('touchmove', (e) => {
   if (fingers === 1) {
     if (g.nearTap && !dragging && g.moved > 6) {
       dragging = true;
-      if (pending.frame) { cancelAnimationFrame(pending.frame); flushPending(); }
+      if (pending.frame) flushPending();
       send({ t: 'btn', b: 'left', a: 'down' });
       haptic(12);
     }
@@ -523,7 +596,7 @@ function touchEnd(e) {
   pad.classList.remove('active');
   if (dragging) {
     dragging = false;
-    if (pending.frame) { cancelAnimationFrame(pending.frame); flushPending(); }
+    if (pending.frame) flushPending();
     send({ t: 'btn', b: 'left', a: 'up' });
     lastTapEnd = -Infinity;
   } else if (g.moved < 10 && dur < 260 && settings.tap) {
