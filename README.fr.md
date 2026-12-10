@@ -17,7 +17,7 @@
 - **Robuste sur un Wi-Fi chargé.** Conçu pour les répéteurs et les réseaux mesh : une connexion perdue est détectée en 5 secondes environ et rétablie en 1 à 2, rien de ce que tu tapes n'est perdu ni tapé deux fois, et Tapis suit un changement d'adresse de l'ordinateur sans redémarrer.
 - **Léger pour le réseau.** Messages binaires compacts (5 octets pour un mouvement), fichiers de l'appli compressés et mis en cache, signal de vie qui ralentit quand tu ne t'en sers pas : environ 1 Ko par minute au repos.
 - **Fluide.** Le mouvement du pointeur est interpolé sur l'ordinateur : il glisse même sur un écran 144 Hz. Plein écran en un toucher.
-- **Le clavier s'ouvre tout seul** quand tu cliques dans un champ de texte sur l'ordinateur (Windows). Appli en français ou en anglais, au choix.
+- **Un clavier qui apparaît et disparaît tout seul** (Windows) : il s'ouvre quand tu touches un champ de texte sur l'ordinateur, et s'efface dès que tu reviens au trackpad. Appli en français ou en anglais, au choix.
 - **Le clavier de ton téléphone.** Compatible avec la saisie prédictive et la saisie gestuelle (Gboard, SwiftKey, Samsung), les accents et les emoji, plus une barre avec Échap, Tab, Ctrl/Alt/Win/Maj, flèches, touches F, médias et volume.
 - **Un seul petit binaire, zéro dépendance.** Écrit en Go avec uniquement la bibliothèque standard : facile à auditer.
 - **Logiciel libre** sous licence GPL-3.0.

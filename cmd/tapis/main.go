@@ -422,5 +422,12 @@ func (a *approver) answer(line string) bool {
 
 type fakeFocus struct{}
 
-func (fakeFocus) Editable() bool { return true }
-func (fakeFocus) Close()         {}
+// Editable (test hook): TAPIS_DRYRUN_FOCUS names a file containing "1"
+// when a text field has the focus; any other value means "always".
+func (fakeFocus) Editable(bool) bool {
+	if b, err := os.ReadFile(os.Getenv("TAPIS_DRYRUN_FOCUS")); err == nil {
+		return strings.TrimSpace(string(b)) == "1"
+	}
+	return true
+}
+func (fakeFocus) Close() {}

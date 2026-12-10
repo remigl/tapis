@@ -12,7 +12,7 @@ const STR = {
     scroll: 'Scroll speed', natural: 'Natural scrolling', inertia: 'Scroll inertia', tap: 'Tap to click',
     haptic: 'Vibration feedback', fullscreen: 'Full screen', cert: 'Download certificate',
     language: 'Language', langAuto: 'Automatic (phone language)',
-    autokbd: 'Open the keyboard when a text field is selected on the computer',
+    autokbd: 'Automatic keyboard: opens on a text field, closes on the trackpad',
     forget: 'Forget this computer', done: 'Done', retry: 'Retry', about: 'Tapis · free software (GPL-3.0)',
     hint1: 'One finger: move · Tap: click', hint2: 'Two fingers: scroll · Two-finger tap: right click',
     hint3: 'Tap then hold and move: drag',
@@ -32,7 +32,7 @@ const STR = {
     scroll: 'Vitesse de défilement', natural: 'Défilement naturel', inertia: 'Inertie du défilement',
     tap: 'Toucher pour cliquer', haptic: 'Vibrations', fullscreen: 'Plein écran', cert: 'Télécharger le certificat',
     language: 'Langue', langAuto: 'Automatique (langue du téléphone)',
-    autokbd: 'Ouvrir le clavier quand un champ de texte est sélectionné sur l’ordinateur',
+    autokbd: 'Clavier automatique : s’ouvre sur un champ de texte, se ferme sur le trackpad',
     forget: 'Oublier cet ordinateur', done: 'OK', retry: 'Réessayer', about: 'Tapis · logiciel libre (GPL-3.0)',
     hint1: 'Un doigt : déplacer · Toucher : clic', hint2: 'Deux doigts : défiler · Toucher à deux doigts : clic droit',
     hint3: 'Toucher puis maintenir et glisser : glisser-déposer',
@@ -267,7 +267,7 @@ function connect() {
         acknowledge(msg.q);
         break;
       case 'focus':
-        computerFocus(!!msg.edit);
+        computerFocus(!!msg.edit, !!msg.click);
         break;
       case 'sys':
         toast(t(msg.a === 'lock' ? 'lockDone' : 'sleepDone'));
@@ -465,7 +465,9 @@ function releaseAll() {
   if (dragging) { send({ t: 'btn', b: 'left', a: 'up' }); dragging = false; }
 }
 
+let lastTyped = 0;
 function sendKey(k, n = 1) {
+  lastTyped = performance.now();
   send({ t: 'key', k, m: armedMods(), n });
   clearArmed();
 }
@@ -572,6 +574,7 @@ pad.addEventListener('touchmove', (e) => {
   // With several fingers, use the average movement of the moving ones.
   const dx = sx / n, dy = sy / n;
   g.moved += Math.abs(dx) + Math.abs(dy);
+  if (g.moved > 10) trackpadInUse(); // back on the trackpad: put the keyboard away
   if (fingers === 1) {
     if (g.nearTap && !dragging && g.moved > 6) {
       dragging = true;
@@ -679,6 +682,7 @@ function resetField() {
 resetField();
 
 function emitText(s) {
+  lastTyped = performance.now();
   if (!s) return;
   const parts = s.split('\n');
   parts.forEach((part, i) => {
@@ -774,19 +778,38 @@ $('#btn-kbd').addEventListener('click', () => {
 let autoOpened = false;
 function sendPrefs() { send({ t: 'prefs', focus: !!settings.autokbd }); }
 $('#s-autokbd').addEventListener('change', sendPrefs);
+// Automatic keyboard, two simple rules:
+//  - touch a text field on the computer: the keyboard opens;
+//  - go back to the trackpad (move the finger, or touch anything that is
+//    not a text field): the keyboard goes away.
+// The computer reports what was clicked. Browsers only let a page show the
+// keyboard shortly after a touch, which is the case here.
 let lastTouch = 0;
 document.addEventListener('pointerup', () => { lastTouch = performance.now(); }, { capture: true });
-function computerFocus(edit) {
+function keyboardOpen() { return document.activeElement === kbd; }
+function hideKeyboard() {
+  if (keyboardOpen()) kbd.blur();
+  autoOpened = false;
+}
+function trackpadInUse() {
+  if (settings.autokbd && keyboardOpen()) hideKeyboard();
+}
+function computerFocus(edit, afterClick) {
   if (!settings.autokbd || $('#settings').open) return;
-  // Only right after a touch on the phone: the field was just clicked.
-  if (edit && document.activeElement !== kbd && performance.now() - lastTouch < 4000) {
-    showTab('pad');
-    kbd.focus({ preventScroll: true });
-    resetField();
-    autoOpened = true;
-  } else if (!edit && autoOpened && document.activeElement === kbd) {
-    kbd.blur();
-    autoOpened = false;
+  const recentTouch = performance.now() - lastTouch < 4000;
+  if (edit) {
+    if (!keyboardOpen() && recentTouch) {
+      showTab('pad');
+      kbd.focus({ preventScroll: true });
+      resetField();
+      autoOpened = true;
+    }
+  } else if (keyboardOpen()) {
+    // Clicked outside a text field: close. A change seen without a click
+    // (Alt+Tab, a window closing) closes only a keyboard opened
+    // automatically, and never while typing.
+    if (afterClick && recentTouch) hideKeyboard();
+    else if (autoOpened && performance.now() - lastTyped > 2000) hideKeyboard();
   }
 }
 

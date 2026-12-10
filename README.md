@@ -17,7 +17,7 @@
 - **Robust on busy Wi-Fi.** Built for repeaters and mesh networks: a lost connection is detected in about 5 seconds and restored in 1 to 2, nothing you type is lost or typed twice, and Tapis follows a change of the computer's address without restarting.
 - **Light on the network.** Compact binary messages (5 bytes for a movement), compressed and cached app files, and a heartbeat that slows down when you are not using it: about 1 KB per minute at rest.
 - **Smooth.** Pointer motion is interpolated on the computer, so it glides even on 144 Hz screens. Full screen in one tap.
-- **Keyboard opens by itself** when you click a text field on the computer (Windows). App in English or French, your choice.
+- **Keyboard that comes and goes by itself** (Windows): it opens when you tap a text field on the computer, and goes away as soon as you are back on the trackpad. App in English or French, your choice.
 - **Your phone's own keyboard.** Works with predictive and swipe typing (Gboard, SwiftKey, Samsung), accents and emoji, plus a bar with Esc, Tab, Ctrl/Alt/Win/Shift, arrows, F-keys, media and volume keys.
 - **One small binary, zero dependencies.** Written in Go using only the standard library; easy to audit.
 - **Free software** under the GPL-3.0.

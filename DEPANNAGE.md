@@ -110,12 +110,14 @@ Tapis tourne dans la zone de notification : clique sur la flèche `^` à côté 
 
 C'est Windows qui protège l'écran de verrouillage. Clic droit sur l'icône de Tapis → **Taper sur l'écran de verrouillage**, et accepte la demande administrateur. Si c'était déjà activé et que ça ne marche plus après une mise à jour, décoche puis recoche pour mettre l'assistant à jour.
 
-## Le clavier du téléphone ne s'ouvre pas tout seul
+## Le clavier du téléphone ne s'ouvre pas (ou ne se ferme pas) tout seul
 
-- L'option est dans les réglages de l'appli : *Ouvrir le clavier quand un champ de texte est sélectionné sur l'ordinateur*.
-- Ça fonctionne sous **Windows**, grâce aux informations d'accessibilité des applications (comme le clavier tactile de Windows). La plupart des applications et tous les grands navigateurs les fournissent ; quelques-unes non (certains jeux, des applis très anciennes ou dessinées à la main, des applis lancées en administrateur alors que Tapis ne l'est pas) : ouvre alors le clavier avec le bouton.
-- Le clavier s'ouvre juste après un clic depuis le téléphone : les navigateurs interdisent à une page de l'ouvrir d'elle-même à un autre moment.
-- Sous Linux, ce n'est pas encore disponible : utilise le bouton clavier.
+Principe : **touche un champ de texte** sur l'ordinateur et le clavier s'ouvre ; **bouge le doigt sur le trackpad**, ou touche autre chose qu'un champ de texte, et il disparaît. Le bouton clavier l'ouvre toujours à la main quand tu veux.
+
+- L'option est dans les réglages de l'appli : *Clavier automatique*.
+- Ça fonctionne sous **Windows**. Tapis reconnaît les champs de texte grâce aux informations que les applications donnent aux outils d'accessibilité (comme le clavier tactile de Windows) et au curseur de texte clignotant. Ça couvre les navigateurs (y compris les zones de discussion et les éditeurs en ligne), Office, le Bloc-notes, l'invite de commandes et la plupart des applications. Quelques-unes ne fournissent pas ces informations (certains jeux, des applis entièrement dessinées par elles-mêmes, des applis lancées en administrateur alors que Tapis ne l'est pas) : utilise alors le bouton clavier.
+- Le clavier ne s'ouvre que juste après un toucher depuis le téléphone : les navigateurs interdisent à une page de l'ouvrir d'elle-même à un autre moment.
+- Sous Linux, utilise le bouton clavier (bouger sur le trackpad le fait quand même disparaître).
 
 ## Pas d'icône dans la barre système sous Linux
 

@@ -47,28 +47,34 @@ type variant struct {
 
 const (
 	// vtable indexes (UIAutomationClient.h)
-	uiaGetFocusedElement      = 8  // IUIAutomation
+	uiaElementFromPoint       = 7 // IUIAutomation
+	uiaGetFocusedElement      = 8
 	elemGetCurrentPropertyVal = 10 // IUIAutomationElement
 
 	propControlType         = 30003
+	propIsEnabled           = 30010
 	propIsKeyboardFocusable = 30009
+	propIsPassword          = 30019
 	propIsValuePatternAvail = 30043
 	propValueIsReadOnly     = 30046
-	ctButton                = 50000
-	ctCheckBox              = 50002
-	ctComboBox              = 50003
-	ctEdit                  = 50004
-	ctListItem              = 50007
-	ctMenuItem              = 50011
-	ctTreeItem              = 50024
-	ctDataItem              = 50029
-	ctDocument              = 50030
-	vtEmpty                 = 0
-	vtI4                    = 3
-	vtBool                  = 11
+	propLegacyRole          = 30095
+	propLegacyState         = 30096
+
+	vtEmpty = 0
+	vtI4    = 3
+	vtBool  = 11
 )
 
-type request struct{ reply chan bool }
+var (
+	user32            = syscall.NewLazyDLL("user32.dll")
+	pGetCursorPos     = user32.NewProc("GetCursorPos")
+	pGetGUIThreadInfo = user32.NewProc("GetGUIThreadInfo")
+)
+
+type request struct {
+	afterClick bool
+	reply      chan bool
+}
 
 type probe struct{ req chan request }
 
@@ -88,7 +94,7 @@ func newProbe() Probe {
 		}
 		ready <- true
 		for rq := range p.req {
-			rq.reply <- editable(uia)
+			rq.reply <- editable(uia, rq.afterClick)
 		}
 		uia.release()
 	}()
@@ -113,32 +119,81 @@ func property(el *comObj, id int) (uint16, int32) {
 	return v.vt, 0
 }
 
-func editable(uia *comObj) bool {
+func props(el *comObj) Props {
+	if el == nil {
+		return Props{}
+	}
+	p := Props{Found: true}
+	_, p.ControlType = property(el, propControlType)
+	vt, ro := property(el, propValueIsReadOnly)
+	p.ReadOnlyVT, p.ReadOnly = vt == vtBool, ro != 0
+	_, v := property(el, propIsValuePatternAvail)
+	p.HasValue = v != 0
+	_, v = property(el, propIsKeyboardFocusable)
+	p.Focusable = v != 0
+	vt, v = property(el, propIsEnabled)
+	p.Enabled = vt != vtBool || v != 0 // unknown counts as enabled
+	_, v = property(el, propIsPassword)
+	p.Password = v != 0
+	_, p.LegacyRole = property(el, propLegacyRole)
+	_, p.LegacyState = property(el, propLegacyState)
+	return p
+}
+
+// guiThreadInfo is GUITHREADINFO.
+type guiThreadInfo struct {
+	size                                               uint32
+	flags                                              uint32
+	active, focus, capture, menuOwner, moveSize, caret uintptr
+	caretRect                                          [4]int32
+}
+
+// caretShown reports whether the foreground application shows a text
+// caret (classic text fields, consoles, many editors).
+func caretShown() bool {
+	var gti guiThreadInfo
+	gti.size = uint32(unsafe.Sizeof(gti))
+	if r, _, _ := pGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&gti))); r == 0 {
+		return false
+	}
+	w, h := gti.caretRect[2]-gti.caretRect[0], gti.caretRect[3]-gti.caretRect[1]
+	return gti.caret != 0 && h > 0 && w < 40 // a real caret: a thin vertical bar
+}
+
+func editable(uia *comObj, afterClick bool) bool {
 	var el *comObj
-	if uia.call(uiaGetFocusedElement, uintptr(unsafe.Pointer(&el))) != 0 || el == nil {
-		return false
+	if uia.call(uiaGetFocusedElement, uintptr(unsafe.Pointer(&el))) == 0 && el != nil {
+		ok := Accepts(props(el))
+		el.release()
+		if ok {
+			return true
+		}
 	}
-	defer el.release()
-	_, ct := property(el, propControlType)
-	vtRO, ro := property(el, propValueIsReadOnly)
-	readOnly := vtRO == vtBool && ro != 0
-	switch ct {
-	case ctEdit:
-		return !readOnly
-	case ctButton, ctCheckBox, ctComboBox, ctListItem, ctMenuItem, ctTreeItem, ctDataItem:
-		return false
+	if afterClick { // what was clicked, even if the focus has not moved yet
+		var pt struct{ x, y int32 }
+		pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		var hit *comObj
+		var r uintptr
+		if unsafe.Sizeof(uintptr(0)) == 8 { // POINT passed by value in one register
+			r = uia.call(uiaElementFromPoint, uintptr(uint32(pt.x))|uintptr(uint32(pt.y))<<32, uintptr(unsafe.Pointer(&hit)))
+		} else {
+			r = uia.call(uiaElementFromPoint, uintptr(pt.x), uintptr(pt.y), uintptr(unsafe.Pointer(&hit)))
+		}
+		if r == 0 && hit != nil {
+			ok := Accepts(props(hit))
+			hit.release()
+			if ok {
+				return true
+			}
+		}
 	}
-	// Documents and custom widgets (rich editors, contenteditable areas)
-	// count only if they expose an explicitly writable value.
-	_, hasValue := property(el, propIsValuePatternAvail)
-	_, focusable := property(el, propIsKeyboardFocusable)
-	return hasValue != 0 && focusable != 0 && vtRO == vtBool && !readOnly
+	return caretShown()
 }
 
 // Editable asks the UI Automation thread; it gives up after 300 ms (an
 // application that does not answer counts as "not a text field").
-func (p *probe) Editable() bool {
-	rq := request{reply: make(chan bool, 1)}
+func (p *probe) Editable(afterClick bool) bool {
+	rq := request{afterClick: afterClick, reply: make(chan bool, 1)}
 	select {
 	case p.req <- rq:
 	case <-time.After(300 * time.Millisecond):

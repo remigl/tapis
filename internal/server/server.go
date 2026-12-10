@@ -911,7 +911,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if sid := m.SID; len(sid) >= 8 && len(sid) <= 32 {
 		stream = dev.ID + "/" + sid
 	}
-	s.send(conn, map[string]any{"t": "ok", "host": s.hostname, "os": runtime.GOOS, "q": s.ackedSeq(stream)})
+	s.send(conn, map[string]any{"t": "ok", "host": s.hostname, "os": runtime.GOOS, "q": s.ackedSeq(stream),
+		"focus": s.cfg.Focus != nil})
 
 	// The same phone reconnecting: its previous connection is dead (or
 	// about to be), so close it now. This releases anything it held.
@@ -1071,36 +1072,66 @@ func (s *Server) watchFocus(ctx context.Context, kick chan struct{}) {
 	defer t.Stop()
 	// Start from the current state: nothing is sent until the focus changes
 	// or the phone clicks somewhere.
-	initial := s.cfg.Focus.Editable()
+	initial := s.cfg.Focus.Editable(false)
 	s.mu.Lock()
 	s.focusEdit = initial
 	s.mu.Unlock()
 	for {
-		force := false
+		var edit, force bool
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			edit = s.cfg.Focus.Editable(false)
 		case <-kick:
+			// After a click, applications take a variable time to move their
+			// focus (Chrome and Word can need half a second). Answer quickly
+			// (a text field as soon as it is found, otherwise after 0.4 s),
+			// then keep looking a little longer for slow applications.
 			force = true
-			time.Sleep(200 * time.Millisecond) // let the application move its focus
+		restart:
+			for i, wait := range []time.Duration{120, 250, 400, 500} {
+				select {
+				case <-ctx.Done():
+					return
+				case <-kick: // clicked again: start over for the new click
+					goto restart
+				case <-time.After(wait * time.Millisecond):
+				}
+				edit = s.cfg.Focus.Editable(true)
+				if edit || i == 1 { // a text field, or the quick "no"
+					s.broadcastFocus(edit, true)
+				}
+				if edit {
+					break
+				}
+			}
+			s.mu.Lock()
+			s.focusEdit = edit
+			s.mu.Unlock()
+			continue
 		}
-		edit := s.cfg.Focus.Editable()
 		s.mu.Lock()
 		changed := edit != s.focusEdit
 		s.focusEdit = edit
-		var conns []*ws.Conn
-		if changed || force {
-			for sess := range s.sessions {
-				if sess.wantFocus {
-					conns = append(conns, sess.conn)
-				}
-			}
-		}
 		s.mu.Unlock()
-		for _, c := range conns {
-			s.send(c, map[string]any{"t": "focus", "edit": edit})
+		if changed || force {
+			s.broadcastFocus(edit, force)
 		}
+	}
+}
+
+func (s *Server) broadcastFocus(edit, afterClick bool) {
+	s.mu.Lock()
+	var conns []*ws.Conn
+	for sess := range s.sessions {
+		if sess.wantFocus {
+			conns = append(conns, sess.conn)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		s.send(c, map[string]any{"t": "focus", "edit": edit, "click": afterClick})
 	}
 }
 

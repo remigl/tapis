@@ -110,12 +110,14 @@ Tapis runs in the notification area: click the `^` arrow next to the clock to se
 
 That is Windows protecting the lock screen. Right-click the Tapis icon → **Type on the lock screen** and accept the administrator prompt. If it was already enabled and stopped working after an update, untick and tick it again so the helper is updated.
 
-## The phone keyboard does not open by itself
+## The phone keyboard does not open (or close) by itself
 
-- The option is in the app settings: *Open the keyboard when a text field is selected on the computer*.
-- It works on **Windows**, using the accessibility information of applications (like the Windows touch keyboard does). Most applications and all major browsers provide it; a few (some games, very old or custom-drawn apps, apps running as administrator while Tapis is not) do not: open the keyboard with the button.
-- The keyboard opens right after you click from the phone; browsers forbid a page to open it on its own at other times.
-- On Linux, this is not available yet: use the keyboard button.
+How it works: **tap a text field** on the computer and the keyboard opens; **move your finger on the trackpad**, or tap anything that is not a text field, and it goes away. The keyboard button still opens it by hand at any time.
+
+- The option is in the app settings: *Automatic keyboard*.
+- It works on **Windows**. Tapis recognises text fields from the information applications give to accessibility tools (like the Windows touch keyboard) and from the blinking text cursor. This covers browsers (including chat boxes and online editors), Office, Notepad, the command prompt and most applications. A few do not provide it (some games, apps drawn entirely by themselves, apps running as administrator while Tapis is not): use the keyboard button there.
+- The keyboard only opens right after you tap from the phone: browsers forbid a page to open it on its own at other times.
+- On Linux, use the keyboard button (moving on the trackpad still puts it away).
 
 ## No tray icon on Linux
 

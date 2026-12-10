@@ -20,14 +20,18 @@ import (
 	"github.com/remigl/tapis/internal/input"
 )
 
-func startServerWith(t *testing.T) (*Server, string, *logBuf) {
+func startServerWith(t *testing.T, opts ...func(*Config)) (*Server, string, *logBuf) {
 	t.Helper()
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
 	events := &logBuf{}
-	s, err := New(Config{Port: port, Dir: t.TempDir(), Injector: &input.Logger{W: events},
-		Web: fstest.MapFS{"index.html": {Data: []byte("ok")}}, Log: log.New(&logBuf{}, "", 0)})
+	cfg := Config{Port: port, Dir: t.TempDir(), Injector: &input.Logger{W: events},
+		Web: fstest.MapFS{"index.html": {Data: []byte("ok")}}, Log: log.New(&logBuf{}, "", 0)}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	s, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
