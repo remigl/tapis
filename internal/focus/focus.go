@@ -45,6 +45,25 @@ const (
 	CtDataItem = 50029
 	CtDocument = 50030
 
+	ctHyperlink   = 50005
+	ctImage       = 50006
+	ctMenu        = 50009
+	ctMenuBar     = 50010
+	ctProgressBar = 50012
+	ctRadioButton = 50013
+	ctScrollBar   = 50014
+	ctSlider      = 50015
+	ctSpinner     = 50016
+	ctTab         = 50018
+	ctTabItem     = 50019
+	ctText        = 50020 // static text (labels)
+	ctToolBar     = 50021
+	ctToolTip     = 50022
+	ctSplitButton = 50031
+	ctHeader      = 50034
+	ctHeaderItem  = 50035
+	ctTitleBar    = 50037
+
 	roleText       = 42   // ROLE_SYSTEM_TEXT: editable text
 	stateReadOnly  = 0x40 // STATE_SYSTEM_READONLY
 	stateUnavail   = 0x1  // STATE_SYSTEM_UNAVAILABLE
@@ -66,15 +85,18 @@ func Accepts(p Props) bool {
 	switch p.ControlType {
 	case CtEdit:
 		return true // text boxes, search fields, address bars
-	case CtButton, CtCheckBox, CtListItem, CtMenuItem, CtTreeItem, CtDataItem:
-		return false
+	case CtButton, CtCheckBox, CtListItem, CtMenuItem, CtTreeItem, CtDataItem,
+		ctHyperlink, ctImage, ctMenu, ctMenuBar, ctProgressBar, ctRadioButton, ctScrollBar,
+		ctSlider, ctSpinner, ctTab, ctTabItem, ctText, ctToolBar, ctToolTip, ctSplitButton,
+		ctHeader, ctHeaderItem, ctTitleBar:
+		return false // never a place to type, whatever else it reports
 	}
 	if p.Password || p.LegacyState&stateProtected != 0 {
 		return true
 	}
 	// Editable text as browsers and rich editors report it (contenteditable
 	// areas, chat boxes, Word and Notepad documents, editable combo boxes).
-	if p.LegacyRole == roleText {
+	if p.LegacyRole == roleText && p.Focusable {
 		return true
 	}
 	// Other widgets: only with an explicitly writable value.

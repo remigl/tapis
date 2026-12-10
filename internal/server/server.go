@@ -1210,9 +1210,6 @@ func (s *Server) dispatch(sess *session, m *message) error {
 		for i := len(mods) - 1; i >= 0; i-- {
 			in.Key(mods[i], false)
 		}
-		if m.K == "Tab" || m.K == "Enter" || m.K == "Escape" {
-			s.kickFocus() // focus may have moved to another field
-		}
 		return err
 	case "keydown", "keyup": // hold / release (used for locked modifiers)
 		if !input.ValidKey(m.K) {

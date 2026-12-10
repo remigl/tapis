@@ -798,7 +798,9 @@ function computerFocus(edit, afterClick) {
   if (!settings.autokbd || $('#settings').open) return;
   const recentTouch = performance.now() - lastTouch < 4000;
   if (edit) {
-    if (!keyboardOpen() && recentTouch) {
+    // Only when the place just tapped is a text field: a page that moves
+    // the focus by itself never opens the keyboard.
+    if (!keyboardOpen() && afterClick && recentTouch) {
       showTab('pad');
       kbd.focus({ preventScroll: true });
       resetField();

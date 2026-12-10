@@ -116,6 +116,7 @@ Principe : **touche un champ de texte** sur l'ordinateur et le clavier s'ouvre ;
 
 - L'option est dans les réglages de l'appli : *Clavier automatique*.
 - Ça fonctionne sous **Windows**. Tapis reconnaît les champs de texte grâce aux informations que les applications donnent aux outils d'accessibilité (comme le clavier tactile de Windows) et au curseur de texte clignotant. Ça couvre les navigateurs (y compris les zones de discussion et les éditeurs en ligne), Office, le Bloc-notes, l'invite de commandes et la plupart des applications. Quelques-unes ne fournissent pas ces informations (certains jeux, des applis entièrement dessinées par elles-mêmes, des applis lancées en administrateur alors que Tapis ne l'est pas) : utilise alors le bouton clavier.
+- Le clavier ne s'ouvre que si **l'endroit touché est un champ de texte**. Toucher un bouton, un message ou une barre d'outils ne l'ouvre pas, même si une zone de saisie ailleurs dans la fenêtre garde le curseur de texte.
 - Le clavier ne s'ouvre que juste après un toucher depuis le téléphone : les navigateurs interdisent à une page de l'ouvrir d'elle-même à un autre moment.
 - Sous Linux, utilise le bouton clavier (bouger sur le trackpad le fait quand même disparaître).
 

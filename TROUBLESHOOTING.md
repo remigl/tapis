@@ -116,6 +116,7 @@ How it works: **tap a text field** on the computer and the keyboard opens; **mov
 
 - The option is in the app settings: *Automatic keyboard*.
 - It works on **Windows**. Tapis recognises text fields from the information applications give to accessibility tools (like the Windows touch keyboard) and from the blinking text cursor. This covers browsers (including chat boxes and online editors), Office, Notepad, the command prompt and most applications. A few do not provide it (some games, apps drawn entirely by themselves, apps running as administrator while Tapis is not): use the keyboard button there.
+- The keyboard opens only when **the place you tap is a text field**. Tapping a button, a message or a toolbar does not open it, even if a text box elsewhere in the window still has the text cursor.
 - The keyboard only opens right after you tap from the phone: browsers forbid a page to open it on its own at other times.
 - On Linux, use the keyboard button (moving on the trackpad still puts it away).
 
