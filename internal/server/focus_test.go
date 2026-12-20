@@ -17,7 +17,7 @@ func (f *switchFocus) Close()             {}
 func TestFocusAfterClicks(t *testing.T) {
 	fake := &switchFocus{}
 	s, addr, _ := startServerWith(t, func(c *Config) { c.Focus = fake })
-	dev, key, _ := s.Store.Add("phone")
+	dev, key, _ := s.Store.AddBound("phone", "127.0.0.1")
 	c, br, ok := authed(t, addr, dev.ID, key, "page-focus")
 	defer c.Close()
 	if ok["focus"] != true {

@@ -20,6 +20,7 @@ import (
 
 // Device is a paired phone.
 type Device struct {
+	Node     string    `json:"node,omitempty"`
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	KeyHash  string    `json:"key_sha256"`
@@ -98,7 +99,7 @@ func RandomDigits(n int) string {
 
 // Add registers a new device and returns it with its secret key (the
 // key is only ever returned here).
-func (s *Store) Add(name string) (Device, string, error) {
+func (s *Store) AddBound(name, node string) (Device, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	devs, err := s.load()
@@ -108,7 +109,7 @@ func (s *Store) Add(name string) (Device, string, error) {
 	idb := make([]byte, 8)
 	rand.Read(idb)
 	key := RandomToken(32)
-	d := Device{ID: hex.EncodeToString(idb), Name: name, KeyHash: hashKey(key), Created: time.Now().UTC()}
+	d := Device{Node: node, ID: hex.EncodeToString(idb), Name: name, KeyHash: hashKey(key), Created: time.Now().UTC()}
 	devs = append(devs, d)
 	return d, key, s.save(devs)
 }

@@ -1,5 +1,5 @@
 // Command tapis turns a phone into a trackpad and keyboard for this computer,
-// over the local Wi-Fi network only.
+// via Tailscale only.
 package main
 
 import (
@@ -19,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/remigl/tapis/internal/firewall"
 	"github.com/remigl/tapis/internal/focus"
 	"github.com/remigl/tapis/internal/input"
 	"github.com/remigl/tapis/internal/lockscreen"
@@ -48,7 +47,7 @@ func defaultDir() string {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `Tapis %s - use your phone as a trackpad and keyboard (local network only)
+	fmt.Fprintf(os.Stderr, `Tapis %s - use your phone as a trackpad and keyboard (Tailscale uniquement)
 
 Usage:
   tapis [flags]          start the server
@@ -77,11 +76,9 @@ func main() {
 	dir := flag.String("config", defaultDir(), "configuration directory")
 	layout := flag.String("layout", "auto", "keyboard layout of this computer, Linux only ("+strings.Join(input.LayoutNames(), ", ")+")")
 	pair := flag.Bool("pair", false, "show a pairing QR code at startup even if phones are already paired")
-	dry := flag.Bool("dry-run", false, "print input events instead of injecting them")
-	noConfirm := flag.Bool("no-confirm", false, "pair new phones without asking for confirmation on this computer")
+	dry := flag.Bool("dry-run", false, "test without injection or recording")
 	noSmooth := flag.Bool("no-smooth", false, "disable pointer motion smoothing")
 	noFW := flag.Bool("no-firewall", false, "do not configure Windows Firewall automatically")
-	anyNet := flag.Bool("allow-any-network", false, "accept clients from non-private addresses (NOT recommended)")
 	forceConsole := flag.Bool("console", false, "Windows: run in this console instead of the notification area")
 	flag.Usage = usage
 	if len(os.Args) > 1 {
@@ -128,18 +125,20 @@ func main() {
 	}
 	var inj input.Injector
 	if *dry {
-		inj = &input.Logger{W: out}
+		inj = &input.Logger{W: io.Discard}
 	} else {
 		var err error
 		if inj, err = input.New(input.Options{Layout: *layout}); err != nil {
 			fail(err)
 		}
 	}
-	inj = lockscreen.Wrap(inj, logger) // type on the Windows lock screen when the helper is installed
+	if !*dry {
+		inj = lockscreen.Wrap(inj, logger)
+	} // type on the Windows lock screen when the helper is installed
 	defer inj.Close()
 
 	cfg := server.Config{Port: *port, Dir: *dir, Injector: inj, Web: web.FS(), Log: logger,
-		AllowAnyNetwork: *anyNet, Smooth: !*noSmooth, OnPairingUsed: func() { removeQR(*dir) }}
+		Smooth: !*noSmooth, OnPairingUsed: func() { removeQR(*dir) }}
 	if p := focus.New(); p != nil {
 		cfg.Focus = p
 	}
@@ -155,7 +154,6 @@ func main() {
 	// New phones must be approved on this computer when someone is there
 	// to answer (a console, or a dialog box in the Windows tray mode).
 	switch {
-	case *noConfirm:
 	case gui:
 		cfg.ConfirmPairing = guiConfirm
 	case interactive():
@@ -163,20 +161,31 @@ func main() {
 	default:
 		cfg.ConfirmPairing = desktopConfirm // Linux without a terminal: a dialog box
 	}
-	cfg.OnSessionsChanged = func() { trayRefresh() }
+
 	var srvRef *server.Server
 	cfg.OnAddressChanged = func() {
 		if srvRef == nil {
 			return
 		}
-		urls := srvRef.URLs()
+		removeQR(*dir)
 		if gui {
-			guiAddressChanged(urls)
+			guiAddressChanged(srvRef.URLs())
 		} else {
-			fmt.Println("\nThe network changed. Tapis is now at:", strings.Join(urls, "  "))
-			fmt.Println("Phones paired on the old address must scan a new code (type p).")
+			fmt.Println(srvRef.Status(), strings.Join(srvRef.URLs(), " "))
+			if len(srvRef.URLs()) != 0 && interactive() {
+				devices, _ := srvRef.Store.List()
+				if len(devices) == 0 || *pair {
+					showPairing(srvRef, *dir)
+				}
+			}
 		}
 		trayRefresh()
+	}
+	cfg.OnSessionsChanged = func() {
+		trayRefresh()
+		if gui && len(srvRef.Connected()) > 0 {
+			notifyConnected()
+		}
 	}
 	if gui {
 		cfg.OnPairingUsed = guiPairingUsed
@@ -191,43 +200,8 @@ func main() {
 		return
 	}
 
-	fmt.Printf("\nTapis %s - phone trackpad & keyboard\n\n", version)
-	if len(srv.IPs) == 0 {
-		fmt.Println("warning: no private network address found. Is this computer connected to Wi-Fi/Ethernet?")
-	}
-	for _, u := range srv.URLs() {
-		fmt.Println("  Address:     ", u)
-	}
-	fmt.Println("  Certificate:  SHA-256", srv.Identity.Fingerprint())
-	fmt.Println("  Authority:    SHA-256", srv.Identity.CAFingerprint())
-	fmt.Println("  Config dir:  ", *dir)
-	if !*noFW {
-		st, err := firewall.Ensure(*port, func() {
-			fmt.Println()
-			fmt.Println("  Windows Firewall must allow phones on your local network to reach Tapis.")
-			fmt.Println("  Windows will ask for administrator permission (first time only).")
-			fmt.Println("  The rule only allows this program, on port", *port, "and from your local network.")
-		})
-		switch st {
-		case firewall.AlreadyOK:
-			fmt.Println("  Firewall:     OK (local network only)")
-		case firewall.Configured:
-			fmt.Println("  Firewall:     configured (local network only)")
-		case firewall.Failed:
-			fmt.Println("  Firewall:     NOT configured:", err)
-			fmt.Println("                Your phone may not be able to connect. See", helpURL)
-		}
-	}
-	fmt.Println()
-
-	devs, _ := srv.Store.List()
-	if len(devs) == 0 || *pair {
-		showPairing(srv, *dir)
-	} else {
-		fmt.Printf("%d paired phone(s). Open the address above on your phone.\n", len(devs))
-	}
-	fmt.Println("Commands: [p]air a new phone, [d]evices, [r <id>] revoke, [q]uit")
-
+	fmt.Println("Tapis", version, "· En attente de Tailscale")
+	fmt.Println("p = QR code, d = appareils, r <id> = révoquer, pause, reprise, stop, q = quitter")
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	startTray(srv, logger, *dir, cancel) // Linux: icon in the system tray, when available
@@ -244,19 +218,19 @@ func main() {
 
 func showPairing(srv *server.Server, dir string) {
 	urls := srv.NewPairing()
-	code, err := qr.Encode(urls[0])
-	if err != nil {
-		fmt.Println("Pairing URL:", urls[0])
+	if len(urls) == 0 {
+		fmt.Println(srv.Status())
 		return
 	}
-	fmt.Println("Scan this QR code with your phone's camera to pair it:")
+	code, err := qr.Encode(urls[0])
+	if err != nil {
+		fmt.Println("Adresse trop longue pour le QR code")
+		return
+	}
+	fmt.Println("Scannez ce QR code avec votre téléphone.")
 	fmt.Println()
 	fmt.Print(code.Terminal())
 	fmt.Println()
-	fmt.Println("  or open:", urls[0])
-	for _, u := range urls[1:] {
-		fmt.Println("  other network:", u)
-	}
 	pngPath := filepath.Join(dir, "pairing-qr.png")
 	if f, err := os.OpenFile(pngPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err == nil {
 		png.Encode(f, code.Image(8))
@@ -265,11 +239,7 @@ func showPairing(srv *server.Server, dir string) {
 		// The image holds a secret: delete it once the code has expired.
 		time.AfterFunc(5*time.Minute+time.Second, func() { removeQR(dir) })
 	}
-	fmt.Println("  This code works once and expires in 5 minutes.")
-	fmt.Println("  The phone must be on the same Wi-Fi. Open the link in Chrome (or Safari on iPhone).")
-	fmt.Println("  The browser warns about the certificate the first time: this is expected, it was")
-	fmt.Println("  generated on this computer. Tap Advanced > Proceed. Problems? " + helpURL)
-	fmt.Println()
+	fmt.Println("Code valable 5 minutes. Vérifiez les six chiffres avant de confirmer sur le PC.")
 }
 
 func console(ctx context.Context, cancel func(), srv *server.Server, dir string) {
@@ -283,6 +253,12 @@ func console(ctx context.Context, cancel func(), srv *server.Server, dir string)
 			continue
 		}
 		switch strings.ToLower(f[0]) {
+		case "pause":
+			srv.Pause(true)
+		case "reprise":
+			srv.Pause(false)
+		case "stop":
+			srv.Disconnect("")
 		case "p", "pair":
 			showPairing(srv, dir)
 		case "d", "devices":

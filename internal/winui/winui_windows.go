@@ -467,6 +467,14 @@ func (a *app) menu() {
 		}
 		sep()
 	}
+	var extras []Action
+	if o.Extras != nil {
+		extras = o.Extras()
+		for i, a := range extras {
+			add(1000+i, a.Label, false)
+		}
+	}
+	sep()
 	add(cmdShowQR, o.T("Afficher le QR code (associer un téléphone)", "Show the QR code (pair a phone)"), false)
 	sep()
 	add(cmdAutostart, o.T("Lancer au démarrage de Windows", "Start with Windows"), o.AutostartEnabled != nil && o.AutostartEnabled())
@@ -483,6 +491,10 @@ func (a *app) menu() {
 	pSetForeground.Call(a.tray) // required so the menu closes when clicking elsewhere
 	cmd, _, _ := pTrackPopupMenu.Call(h, tpmReturnCmd|tpmRightBtn, uintptr(pt.x), uintptr(pt.y), 0, a.tray, 0)
 	pPostMessage.Call(a.tray, 0, 0, 0)
+	if cmd >= 1000 && int(cmd)-1000 < len(extras) {
+		go extras[int(cmd)-1000].Run()
+		return
+	}
 	a.command(int(cmd))
 }
 
@@ -560,6 +572,10 @@ func (a *app) trayProc(hwnd, m, wp, lp uintptr) uintptr {
 func (a *app) px(v int) int32 { return int32(float64(v) * a.scale) }
 
 func (a *app) showQR(p Pairing) {
+	if p.Code == nil {
+		go MessageBox("Tapis", p.URL, false, false)
+		return
+	}
 	a.pairing = p
 	if a.qrWnd != 0 {
 		pInvalidateRect.Call(a.qrWnd, 0, 1)
@@ -601,8 +617,8 @@ func (a *app) qrProc(hwnd, m, wp, lp uintptr) uintptr {
 		r := rect{pad, pad, cr.right - pad, pad + a.px(34)}
 		a.drawText(hdc, a.fontBig, 0x202020, o.T("Associer un téléphone", "Pair a phone"), &r)
 		r = rect{pad, r.bottom + a.px(4), cr.right - pad, r.bottom + a.px(52)}
-		a.drawText(hdc, a.fontText, 0x404040, o.T("Scanne ce code avec l'appareil photo du téléphone, connecté au même Wi-Fi.",
-			"Scan this code with the phone's camera, on the same Wi-Fi."), &r)
+		a.drawText(hdc, a.fontText, 0x404040, o.T("Scanne ce code avec l'appareil photo du téléphone, avec Tailscale actif.",
+			"Scan this code with the phone's camera, with Tailscale enabled."), &r)
 		top := r.bottom + a.px(12)
 		bottomText := a.px(130)
 		if c := a.pairing.Code; c != nil {
@@ -631,8 +647,8 @@ func (a *app) qrProc(hwnd, m, wp, lp uintptr) uintptr {
 		a.drawText(hdc, a.fontSmall, 0x606060, a.pairing.URL, &r)
 		r = rect{pad, r.bottom + a.px(4), cr.right - pad, cr.bottom - pad}
 		a.drawText(hdc, a.fontSmall, 0x606060, o.T(
-			"Code valable 5 minutes, une seule fois. Le navigateur affichera un avertissement de certificat la première fois : touche « Paramètres avancés » puis « Continuer ». Ensuite, confirme ici.",
-			"Valid once, for 5 minutes. The browser shows a certificate warning the first time: tap Advanced, then Proceed. Then confirm here."), &r)
+			"Code valable 5 minutes, une seule fois. Vérifie les six chiffres. En cas d’alerte HTTPS, refuse la connexion.",
+			"Valid once, for 5 minutes. Check the six digits. Stop on any HTTPS warning."), &r)
 		pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
 	case wmClose:

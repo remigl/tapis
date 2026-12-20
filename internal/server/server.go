@@ -2,15 +2,11 @@
 package server
 
 import (
-	"bufio"
 	"context"
 	"crypto/subtle"
-	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -18,15 +14,12 @@ import (
 	"os"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode"
 
-	"github.com/remigl/tapis/internal/certs"
 	"github.com/remigl/tapis/internal/focus"
 	"github.com/remigl/tapis/internal/input"
 	"github.com/remigl/tapis/internal/media"
@@ -42,8 +35,6 @@ type Config struct {
 	Injector input.Injector
 	Web      fs.FS
 	Log      *log.Logger
-	// AllowAnyNetwork disables the private-address check (not recommended).
-	AllowAnyNetwork bool
 	// Smooth enables pointer motion smoothing.
 	Smooth bool
 	// ConfirmPairing, if set, is asked to approve each new phone (on the
@@ -69,8 +60,6 @@ type Config struct {
 type Server struct {
 	cfg      Config
 	Store    *store.Store
-	Identity *certs.Identity
-	IPs      []net.IP
 	hostname string
 
 	mu          sync.Mutex
@@ -92,10 +81,14 @@ type Server struct {
 	rawConns    int
 	rawByIP     map[string]int
 
-	netMu      sync.Mutex
-	nets       []*net.IPNet // subnets Tapis serves (refreshed periodically)
-	ownIPs     []net.IP
-	netsLoaded time.Time
+	access     sync.RWMutex
+	endpoint   string
+	state      string
+	generation uint64
+	until      time.Time
+	paused     bool
+	lookup     func(context.Context, string) (peer, error)
+	stop       context.CancelFunc
 }
 
 type failInfo struct {
@@ -123,201 +116,33 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	ips := LocalIPs()
-	id, err := certs.Load(cfg.Dir, ips)
-	if err != nil {
-		return nil, err
-	}
 	host, _ := os.Hostname()
-	return &Server{cfg: cfg, Store: st, Identity: id, IPs: ips, hostname: host, mover: newMover(cfg.Injector, cfg.Smooth),
+	return &Server{cfg: cfg, Store: st, lookup: identify, hostname: host, mover: newMover(cfg.Injector, cfg.Smooth),
 		fails: map[string]*failInfo{}, sessions: map[*session]struct{}{}, connsByIP: map[string]int{}, rawByIP: map[string]int{}}, nil
 }
 
-// NewPairing creates a fresh single-use pairing token and returns the URLs
-// (one per local address) that embed it. The first URL is the preferred one.
+// NewPairing returns nothing while remote access is unavailable.
 func (s *Server) NewPairing() []string {
+	s.access.RLock()
+	defer s.access.RUnlock()
+	if !s.ready() {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pairToken = store.RandomToken(16)
 	s.pairExpires = time.Now().Add(pairingTTL)
 	s.pairFails = 0
-	var urls []string
-	_, ips := s.served()
-	for _, ip := range ips {
-		urls = append(urls, s.baseURL(ip)+"/#pair="+s.pairToken)
-	}
-	if len(urls) == 0 {
-		urls = append(urls, s.baseURL(net.ParseIP("127.0.0.1"))+"/#pair="+s.pairToken)
-	}
-	return urls
+	return []string{"https://" + s.endpoint + "/#pair=" + s.pairToken}
 }
 
-func (s *Server) baseURL(ip net.IP) string {
-	return "https://" + net.JoinHostPort(ip.String(), strconv.Itoa(s.cfg.Port))
-}
-
-// URLs returns the base URLs the server can be reached at.
 func (s *Server) URLs() []string {
-	var u []string
-	_, ips := s.served()
-	for _, ip := range ips {
-		u = append(u, s.baseURL(ip))
-	}
-	return u
-}
-
-// Run serves until ctx is cancelled.
-func (s *Server) Run(ctx context.Context) error {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ws", s.handleWS)
-	mux.HandleFunc("/ca.crt", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-		w.Header().Set("Content-Disposition", `attachment; filename="tapis-ca.crt"`)
-		s.netMu.Lock()
-		ca := s.Identity.CAPEM
-		s.netMu.Unlock()
-		w.Write(ca)
-	})
-	site, err := newStaticSite(s.cfg.Web)
-	if err != nil {
-		return err
-	}
-	mux.Handle("/", site)
-
-	tlsConf := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		// The certificate is renewed if the computer's address changes.
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			s.served() // refreshes the addresses (and the certificate) if needed
-			s.netMu.Lock()
-			defer s.netMu.Unlock()
-			c := s.Identity.TLS
-			return &c, nil
-		},
-		NextProtos: []string{"http/1.1"},
-	}
-	srv := &http.Server{
-		Handler: s.guard(mux),
-		// HTTP/1.1 only: WebSockets over HTTP/2 (RFC 8441) are not needed.
-		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second, // requests have no body; WebSockets clear it
-		MaxHeaderBytes:    16 << 10,
-		IdleTimeout:       60 * time.Second,
-		ErrorLog:          log.New(&handshakeLog{s: s}, "", 0),
-	}
-	// Someone typing the address without "https://" gets redirected
-	// instead of a confusing error. Both protocols share the same port.
-	redirect := &http.Server{
-		Handler: s.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusFound)
-		})),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       10 * time.Second,
-		MaxHeaderBytes:    16 << 10,
-		ErrorLog:          log.New(io.Discard, "", 0),
-	}
-
-	ln, err := net.Listen("tcp", ":"+strconv.Itoa(s.cfg.Port))
-	if err != nil {
-		if errors.Is(err, syscall.EADDRINUSE) || strings.Contains(err.Error(), "address already in use") ||
-			strings.Contains(err.Error(), "Only one usage") {
-			return fmt.Errorf("port %d is already in use. Is Tapis already running in another window? "+
-				"Close it, or start Tapis with another port, e.g. --port 47801", s.cfg.Port)
-		}
-		return err
-	}
-	tlsLn, httpLn := newChanListener(ln.Addr()), newChanListener(ln.Addr())
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				tlsLn.Close()
-				httpLn.Close()
-				return
-			}
-			host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
-			rip := net.ParseIP(host)
-			if !s.allowedClient(rip) || !s.acquireRaw(host) {
-				c.Close() // not even a TLS handshake for outsiders or floods
-				continue
-			}
-			c = &countedConn{Conn: c, release: func() { s.releaseRaw(host) }}
-			go func() {
-				c.SetReadDeadline(time.Now().Add(10 * time.Second))
-				br := bufio.NewReader(c)
-				first, err := br.Peek(1)
-				c.SetReadDeadline(time.Time{})
-				if err != nil {
-					c.Close()
-					return
-				}
-				pc := &peekConn{Conn: c, r: br}
-				if first[0] == 0x16 { // TLS handshake record
-					tlsLn.push(tls.Server(pc, tlsConf))
-				} else {
-					httpLn.push(pc)
-				}
-			}()
-		}
-	}()
-
-	go func() {
-		<-ctx.Done()
-		ln.Close()
-		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		redirect.Shutdown(sctx)
-		srv.Shutdown(sctx)
-		s.mu.Lock()
-		for sess := range s.sessions {
-			sess.conn.Close()
-		}
-		s.mu.Unlock()
-	}()
-	go redirect.Serve(httpLn)
-	err = srv.Serve(tlsLn)
-	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+	s.access.RLock()
+	defer s.access.RUnlock()
+	if !s.ready() {
 		return nil
 	}
-	return err
-}
-
-// noteOnce logs msg at most once per key and minute, to help users see
-// what reaches Tapis without flooding the console.
-func (s *Server) noteOnce(key, msg string) {
-	s.mu.Lock()
-	if s.notes == nil || len(s.notes) >= maxTracked {
-		s.notes = map[string]time.Time{}
-	}
-	last, seen := s.notes[key]
-	if seen && time.Since(last) < time.Minute {
-		s.mu.Unlock()
-		return
-	}
-	s.notes[key] = time.Now()
-	s.mu.Unlock()
-	s.cfg.Log.Print(msg)
-}
-
-// handshakeLog turns Go's TLS handshake errors into hints: a phone whose
-// browser has not accepted the certificate yet shows up here.
-type handshakeLog struct{ s *Server }
-
-func (h *handshakeLog) Write(p []byte) (int, error) {
-	line := string(p)
-	if i := strings.Index(line, "TLS handshake error from "); i >= 0 {
-		rest := line[i+len("TLS handshake error from "):]
-		host, _, _ := net.SplitHostPort(strings.SplitN(rest, ": ", 2)[0])
-		if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() {
-			if strings.Contains(rest, "certificate") || strings.Contains(rest, "EOF") || strings.Contains(rest, "reset") {
-				h.s.noteOnce("tls"+host, "device "+host+" reached Tapis; its browser must now accept the certificate (Advanced > Proceed)")
-			}
-		}
-	}
-	return len(p), nil
+	return []string{"https://" + s.endpoint}
 }
 
 func (s *Server) acquireRaw(ip string) bool {
@@ -352,50 +177,6 @@ func (c *countedConn) Close() error {
 	return c.Conn.Close()
 }
 
-// peekConn is a connection whose first bytes were already buffered.
-type peekConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
-func (c *peekConn) Read(p []byte) (int, error) { return c.r.Read(p) }
-
-// chanListener hands connections sorted by the accept loop to an http.Server.
-type chanListener struct {
-	addr net.Addr
-	ch   chan net.Conn
-	done chan struct{}
-	once sync.Once
-}
-
-func newChanListener(a net.Addr) *chanListener {
-	return &chanListener{addr: a, ch: make(chan net.Conn), done: make(chan struct{})}
-}
-
-func (l *chanListener) push(c net.Conn) {
-	select {
-	case l.ch <- c:
-	case <-l.done:
-		c.Close()
-	}
-}
-
-func (l *chanListener) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.ch:
-		return c, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *chanListener) Close() error {
-	l.once.Do(func() { close(l.done) })
-	return nil
-}
-
-func (l *chanListener) Addr() net.Addr { return l.addr }
-
 func remoteIP(r *http.Request) net.IP {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -404,139 +185,31 @@ func remoteIP(r *http.Request) net.IP {
 	return net.ParseIP(host)
 }
 
-// IsLocal reports whether ip belongs to a local (non-routable) network.
-func IsLocal(ip net.IP) bool {
-	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
-}
-
-// served returns the subnets of the network interfaces Tapis is offered
-// on (the ones shown in its addresses), and those addresses. It is
-// refreshed every 15 seconds so that changing Wi-Fi network just works.
-func (s *Server) served() ([]*net.IPNet, []net.IP) {
-	s.netMu.Lock()
-	defer s.netMu.Unlock()
-	if time.Since(s.netsLoaded) < 5*time.Second && s.netsLoaded.After(time.Time{}) {
-		return s.nets, s.ownIPs
-	}
-	s.nets, s.ownIPs = servedNets()
-	s.netsLoaded = time.Now()
-	if s.cfg.Dir != "" && !sameIPs(s.ownIPs, s.IPs) {
-		// The computer got a new address (Wi-Fi change, new lease from the
-		// router): renew the certificate so the new address works at once.
-		if id, err := certs.Load(s.cfg.Dir, s.ownIPs); err == nil {
-			s.Identity = id
-			s.cfg.Log.Printf("network changed: Tapis is now at %v", s.ownIPs)
-		} else {
-			s.cfg.Log.Printf("network changed, but the certificate could not be renewed: %v", err)
-		}
-		s.IPs = s.ownIPs
-		if s.cfg.OnAddressChanged != nil {
-			go s.cfg.OnAddressChanged()
-		}
-	}
-	return s.nets, s.ownIPs
-}
-
-func sameIPs(a, b []net.IP) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !a[i].Equal(b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func servedNets() ([]*net.IPNet, []net.IP) {
-	ips := LocalIPs()
-	var nets []*net.IPNet
-	ifaces, _ := net.Interfaces()
-	for _, ifc := range ifaces {
-		addrs, _ := ifc.Addrs()
-		for _, a := range addrs {
-			ipn, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			for _, ip := range ips {
-				if ipn.IP.Equal(ip) {
-					nets = append(nets, &net.IPNet{IP: ipn.IP.Mask(ipn.Mask), Mask: ipn.Mask})
-				}
-			}
-		}
-	}
-	return nets, ips
-}
-
-// allowedClient accepts loopback and devices on the same subnet as one of
-// the addresses Tapis is offered on. Peers reached through a VPN, a
-// virtual machine network or a router are refused, even if their address
-// is private.
-func (s *Server) allowedClient(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	if s.cfg.AllowAnyNetwork || ip.IsLoopback() {
-		return true
-	}
-	nets, _ := s.served()
-	for _, n := range nets {
-		if n.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// validHost accepts IP literals of local networks, localhost and our
-// mDNS-style name. Domain names that could be re-pointed by an attacker
-// (DNS rebinding) are refused.
-func (s *Server) validHost(hostport string) bool {
-	host := hostport
-	if h, _, err := net.SplitHostPort(hostport); err == nil {
-		host = h
-	}
-	host = strings.Trim(host, "[]")
-	if ip := net.ParseIP(host); ip != nil {
-		if s.cfg.AllowAnyNetwork || ip.IsLoopback() {
-			return true
-		}
-		_, own := s.served()
-		for _, o := range own {
-			if o.Equal(ip) {
-				return true
-			}
-		}
-		return false
-	}
-	host = strings.ToLower(host)
-	s.netMu.Lock()
-	cn := s.Identity.LeafCert.Subject.CommonName
-	s.netMu.Unlock()
-	return host == "localhost" || host == cn
-}
-
-// guard rejects non-local clients and adds security headers.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.allowedClient(remoteIP(r)) {
-			s.noteOnce("net"+r.RemoteAddr, "rejected connection from "+r.RemoteAddr+" (not on the local network Tapis serves)")
-			http.Error(w, "forbidden", http.StatusForbidden)
+		s.access.RLock()
+		epoch, host, ready := s.generation, s.endpoint, s.ready()
+		s.access.RUnlock()
+		if !ready || !remoteIP(r).IsLoopback() {
+			http.Error(w, "indisponible", 403)
 			return
 		}
-		if !s.validHost(r.Host) {
-			// Blocks DNS-rebinding attacks: only IP addresses and our own
-			// names are accepted, never an arbitrary domain.
-			s.noteOnce("host"+r.Host, "rejected request for unexpected host "+strconv.Quote(r.Host))
-			http.Error(w, "unexpected host", http.StatusMisdirectedRequest)
+		if r.Host != host {
+			http.Error(w, "hôte inconnu", 421)
 			return
 		}
-		if r.URL.Path == "/" {
-			ip := remoteIP(r).String()
-			s.noteOnce("page"+ip, "device "+ip+" opened the Tapis page")
+		if r.Method != "GET" || len(r.Header.Values("Origin")) > 1 || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "https://"+host) {
+			http.Error(w, "refusé", 403)
+			return
 		}
+		who, err := s.lookup(r.Context(), r.RemoteAddr)
+		if err != nil || who.ID == "" || !s.live(epoch) {
+			http.Error(w, "connexion non autorisée", 403)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), peerKey{}, who))
+		r.RemoteAddr = net.JoinHostPort(who.IP, "0")
+		r = r.WithContext(context.WithValue(r.Context(), epochKey{}, epoch))
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "+
 			"img-src 'self' data:; manifest-src 'self'; connect-src 'self' wss://"+r.Host+"; "+
@@ -577,7 +250,7 @@ func (s *Server) fail(ip string) {
 	if f.count >= maxFailures {
 		f.until = time.Now().Add(lockout)
 		f.count = 0
-		s.cfg.Log.Printf("too many failed attempts from %s, blocked for %s", ip, lockout)
+		s.cfg.Log.Print("État de session modifié")
 	}
 }
 
@@ -648,7 +321,8 @@ func (s *Server) Disconnect(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for sess := range s.sessions {
-		if sess.dev.ID == id {
+		if id == "" || sess.dev.ID == id {
+			sess.stopped.Store(true)
 			sess.conn.Close()
 		}
 	}
@@ -693,6 +367,8 @@ type message struct {
 }
 
 type session struct {
+	epoch     uint64
+	stopped   atomic.Bool
 	conn      *ws.Conn
 	ip        string
 	stream    string       // device/page keystroke stream ("" for old clients)
@@ -757,7 +433,8 @@ func (s *Server) evictStale(match, always func(*session) bool, wait time.Duratio
 	}
 	s.mu.Unlock()
 	for _, v := range victims {
-		s.cfg.Log.Printf("%s: closing a dead connection (Wi-Fi change?)", v.dev.Name)
+		s.cfg.Log.Print("État de session modifié")
+		v.stopped.Store(true)
 		v.conn.Close()
 	}
 	deadline := time.Now().Add(wait)
@@ -807,9 +484,15 @@ func (s *Server) send(c *ws.Conn, v any) {
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	ip := remoteIP(r).String()
+	who, ok := r.Context().Value(peerKey{}).(peer)
+	epoch, valid := r.Context().Value(epochKey{}).(uint64)
+	if !ok || !valid || !s.live(epoch) {
+		http.Error(w, "refusé", 403)
+		return
+	}
+	ip := who.ID
 	if origin := r.Header.Get("Origin"); origin != "https://"+r.Host {
-		s.cfg.Log.Printf("rejected WebSocket with origin %q from %s", origin, ip)
+		s.cfg.Log.Print("Origine refusée")
 		http.Error(w, "bad origin", http.StatusForbidden)
 		return
 	}
@@ -877,33 +560,46 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name := cleanName(m.Name)
-		if s.cfg.ConfirmPairing != nil {
+		if s.cfg.ConfirmPairing == nil {
+			return
+		}
+		{
 			code := store.RandomDigits(6)
 			s.send(conn, map[string]string{"t": "confirm", "code": code})
 			conn.SetReadDeadline(time.Now().Add(confirmTimeout + 5*time.Second))
-			if !s.cfg.ConfirmPairing(name, ip, code) {
-				s.cfg.Log.Printf("pairing of %q from %s refused on this computer", name, ip)
+			deadline := time.Now().Add(confirmTimeout)
+			if !s.cfg.ConfirmPairing(name, who.IP, code) || !time.Now().Before(deadline) {
+				s.cfg.Log.Print("État de session modifié")
 				s.send(conn, map[string]string{"t": "error", "code": "refused"})
 				return
 			}
 		}
-		d, key, err := s.Store.Add(name)
+		s.access.RLock()
+		if !s.ready() || s.generation != epoch {
+			s.access.RUnlock()
+			return
+		}
+		d, key, err := s.Store.AddBound(name, who.ID)
+		s.access.RUnlock()
 		if err != nil {
 			s.send(conn, map[string]string{"t": "error", "code": "internal"})
 			return
 		}
 		dev = d
 		s.send(conn, map[string]string{"t": "paired", "id": d.ID, "key": key})
-		s.cfg.Log.Printf("paired new device %q (id %s) from %s", d.Name, d.ID, ip)
+		s.cfg.Log.Print("État de session modifié")
 	case "auth":
 		d, ok := s.Store.Verify(m.ID, m.Key)
-		if !ok {
+		if !ok || d.Node != who.ID {
 			s.fail(ip)
 			s.send(conn, map[string]string{"t": "error", "code": "auth"})
 			return
 		}
 		dev = d
 	default:
+		return
+	}
+	if !s.live(epoch) {
 		return
 	}
 	s.succeed(ip)
@@ -919,19 +615,27 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	s.evictStale(func(o *session) bool { return o.dev.ID == dev.ID }, func(o *session) bool {
 		return stream != "" && o.stream == stream // the same page reconnecting
 	}, 0)
-	sess := &session{conn: conn, ip: ip, dev: dev, stream: stream, buttons: map[input.Button]bool{}, keys: map[string]bool{}}
+	sess := &session{epoch: epoch, conn: conn, ip: ip, dev: dev, stream: stream, buttons: map[input.Button]bool{}, keys: map[string]bool{}}
 	sess.lastRx.Store(time.Now().UnixMilli())
+	s.access.RLock()
+	if !s.ready() || epoch != s.generation {
+		s.access.RUnlock()
+		return
+	}
 	s.mu.Lock()
 	s.sessions[sess] = struct{}{}
 	s.startMediaLocked()
 	now := s.nowPlaying
 	s.mu.Unlock()
+	s.access.RUnlock()
 	s.send(conn, mediaMessage(now))
-	s.cfg.Log.Printf("%s connected from %s", dev.Name, ip)
+	s.cfg.Log.Print("État de session modifié")
 	if s.cfg.OnSessionsChanged != nil {
 		go s.cfg.OnSessionsChanged()
 	}
 	defer func() {
+		sess.stopped.Store(true)
+		s.mover.discard()
 		s.release(sess)
 		s.mu.Lock()
 		delete(s.sessions, sess)
@@ -942,7 +646,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			s.nowPlaying = media.Info{}
 		}
 		s.mu.Unlock()
-		s.cfg.Log.Printf("%s disconnected", dev.Name)
+		s.cfg.Log.Print("État de session modifié")
 		if s.cfg.OnSessionsChanged != nil {
 			go s.cfg.OnSessionsChanged()
 		}
@@ -951,7 +655,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() { // keepalive + revocation check
-		t := time.NewTicker(15 * time.Second)
+		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		for {
 			select {
@@ -959,8 +663,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-t.C:
 				// No keepalive needed here: the phone's heartbeat does it.
-				if !s.Store.Exists(dev.ID) {
-					s.cfg.Log.Printf("%s was revoked, closing", dev.Name)
+				if !s.live(epoch) || !s.Store.Exists(dev.ID) {
+					s.cfg.Log.Print("État de session modifié")
 					conn.Close()
 					return
 				}
@@ -993,8 +697,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		} else if json.Unmarshal(raw, &m) != nil {
 			continue
 		}
-		if err := s.dispatch(sess, &m); err != nil {
-			s.cfg.Log.Printf("input error: %v", err)
+		if !s.command(sess, &m) {
+			return
 		}
 	}
 }
@@ -1237,7 +941,7 @@ func (s *Server) dispatch(sess *session, m *message) error {
 		if _, err := s.Store.Revoke(sess.dev.ID); err != nil {
 			return err
 		}
-		s.cfg.Log.Printf("%s unpaired itself", sess.dev.Name)
+		s.cfg.Log.Print("État de session modifié")
 		sess.conn.Close()
 		return nil
 	case "sys":
@@ -1245,11 +949,11 @@ func (s *Server) dispatch(sess *session, m *message) error {
 		if !system.Valid(a) {
 			return fmt.Errorf("bad system action %q", m.A)
 		}
-		s.cfg.Log.Printf("%s requested: %s", sess.dev.Name, a)
+		s.cfg.Log.Print("État de session modifié")
 		s.send(sess.conn, map[string]string{"t": "sys", "a": m.A})
 		// Let the reply reach the phone before the screen locks or sleeps.
-		go func() {
-			time.Sleep(300 * time.Millisecond)
+		{
+
 			do := s.cfg.SystemAction
 			if do == nil {
 				do = system.Do
@@ -1257,7 +961,7 @@ func (s *Server) dispatch(sess *session, m *message) error {
 			if err := do(a); err != nil {
 				s.cfg.Log.Printf("%s failed: %v", a, err)
 			}
-		}()
+		}
 		return nil
 	}
 	return nil
@@ -1277,67 +981,22 @@ func (s *Server) release(sess *session) {
 	}
 }
 
-// LocalIPs returns the computer's private IPv4 addresses, best first.
-// Virtual adapters (Docker, VMs, VPNs, WSL) are skipped.
-func LocalIPs() []net.IP {
-	ifaces, _ := net.Interfaces()
-	skip := []string{"docker", "veth", "br-", "virbr", "vmnet", "vboxnet", "virtualbox", "vmware",
-		"vethernet", "wsl", "hyper-v", "tailscale", "zerotier", "tun", "tap", "wg", "utun", "lxc", "podman"}
-	type cand struct {
-		ip    net.IP
-		score int
-	}
-	// The address used by the default route is almost always the Wi-Fi or
-	// Ethernet one. A UDP "connect" only asks the OS routing table: no
-	// packet is sent.
-	var routed net.IP
-	if c, err := net.Dial("udp4", "8.8.8.8:53"); err == nil {
-		if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
-			routed = a.IP.To4()
-		}
-		c.Close()
-	}
-	var cands []cand
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		name := strings.ToLower(ifc.Name)
-		virtual := false
-		for _, p := range skip {
-			if strings.Contains(name, p) {
-				virtual = true
-				break
-			}
-		}
-		addrs, _ := ifc.Addrs()
-		for _, a := range addrs {
-			ipn, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip := ipn.IP.To4()
-			if ip == nil || !ip.IsPrivate() {
-				continue
-			}
-			score := 2
-			switch {
-			case routed != nil && ip.Equal(routed):
-				score = -1
-			case virtual:
-				continue
-			case ip[0] == 192 && ip[1] == 168:
-				score = 0
-			case ip[0] == 10:
-				score = 1
-			}
-			cands = append(cands, cand{ip, score})
+// SetAddressCallback is configured by the native UI before Run.
+func (s *Server) SetAddressCallback(f func()) { s.cfg.OnAddressChanged = f }
+
+// End stops a session without revoking the pairing.
+func (s *Server) End(id string) {
+	s.mu.Lock()
+	var old []*session
+	for sess := range s.sessions {
+		if id == "" || sess.dev.ID == id {
+			sess.stopped.Store(true)
+			old = append(old, sess)
 		}
 	}
-	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score < cands[j].score })
-	var out []net.IP
-	for _, c := range cands {
-		out = append(out, c.ip)
+	s.mu.Unlock()
+	for _, sess := range old {
+		s.send(sess.conn, map[string]string{"t": "ended"})
+		sess.conn.Close()
 	}
-	return out
 }
