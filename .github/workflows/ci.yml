@@ -76,7 +76,15 @@ jobs:
           retention-days: 14
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # One approved transition on main. Subsequent tags still produce drafts.
+    if: >-
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.repository == 'remigl/tapis' && github.ref == 'refs/heads/main' &&
+        github.event.before == '948a39db58a099152ed6b5a835913e6b1329d483' &&
+        startsWith(github.event.head_commit.message, 'Publier Tapis v0.10.0 — Tailscale Edition (#6)')))
+    env:
+      VERSION: ${{ github.ref == 'refs/heads/main' && 'v0.10.0' || github.ref_name }}
     needs: test
     runs-on: ubuntu-latest
     permissions:
@@ -95,7 +103,7 @@ jobs:
       - name: Windows resources (icon, version information, manifest)
         continue-on-error: true # never block a release for the icon
         run: |
-          v="${GITHUB_REF_NAME#v}"; v="${v%%-*}.0"
+          v="${VERSION#v}"; v="${v%%-*}.0"
           cd cmd/tapis
           go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64,arm64 \
             --icon ../../assets/tapis.ico --manifest gui \
@@ -111,8 +119,8 @@ jobs:
             # Windows: no console window, Tapis lives in the notification area.
             [ "$os" = windows ] && ext=".exe" && gui="-H windowsgui"
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=true \
-              -ldflags "-s -w $gui -X main.version=${GITHUB_REF_NAME}" \
-              -o "dist/tapis-${GITHUB_REF_NAME}-${os}-${arch}${ext}" ./cmd/tapis
+              -ldflags "-s -w $gui -X main.version=${VERSION}" \
+              -o "dist/tapis-${VERSION}-${os}-${arch}${ext}" ./cmd/tapis
           done
 
       # ---- Windows Authenticode signing (SignPath Foundation, free for OSS) ----
@@ -155,10 +163,19 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        # Works both for a tag pushed with git and for a release drafted on github.com.
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            gh release create "$VERSION" dist/* --target "$GITHUB_SHA" \
+              --title "v0.10.0 — Tailscale Edition" --notes-file CHANGELOG.md --latest
+            gh release view "$VERSION" --json isDraft,isPrerelease,assets,url \
+              --jq '{url,isDraft,isPrerelease,files:[.assets[].name]}'
+            gh release download "$VERSION" --dir verify
+            (cd verify && sha256sum -c SHA256SUMS)
+            diff -qr dist verify
+          elif gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --notes-file CHANGELOG.md
+            gh release create "$VERSION" dist/* --draft --verify-tag --notes-file CHANGELOG.md
           fi

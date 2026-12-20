@@ -2,7 +2,7 @@
 
 Pilote ton PC avec le navigateur de ton téléphone. Tapis conserve le pavé tactile, le clavier, les raccourcis, la télécommande multimédia, le verrouillage et la veille. Le clavier automatique reste disponible sous Windows.
 
-**Version de test v0.10.0-rc.1.** La version stable v0.9.0 fonctionne sur le réseau local. Ferme-la avant de tester cette branche. [Migration et dépannage](DEPANNAGE.md) · [Sécurité et règles du réseau](SECURITY.md) · [Tests](docs/validation.md)
+**[Télécharger Tapis v0.10.0](https://github.com/remigl/tapis/releases/tag/v0.10.0)** · [Migration et dépannage](DEPANNAGE.md) · [Sécurité et règles du réseau](SECURITY.md) · [Tests](docs/validation.md)
 
 ![Interface tactile de Tapis](docs/screenshots.png)
 
@@ -10,7 +10,7 @@ Pilote ton PC avec le navigateur de ton téléphone. Tapis conserve le pavé tac
 
 1. Installe ou mets à jour [Tailscale](https://tailscale.com/download) sur le PC et le téléphone. Tapis demande au moins la version 1.106.6 sur le PC. Connecte les deux appareils au même réseau privé Tailscale.
 2. Dans [DNS](https://login.tailscale.com/admin/dns), vérifie MagicDNS et les certificats HTTPS. **Choisis un nom de PC neutre avant la première connexion**. Le nom complet utilisé par le certificat apparaît dans un registre public. La page reste privée. Vérifie aussi les [droits d’accès](SECURITY.md).
-3. Dans les [exécutions de la PR](https://github.com/remigl/tapis/pull/6/checks), ouvre la dernière CI réussie et télécharge l’archive **tapis-preview** depuis les artefacts GitHub Actions. Décompresse-la. Les versions de test ne sont pas signées. Vérifie le SHA-256 du fichier extrait avec le fichier SHA256SUMS de la même archive.
+3. Ferme l’ancien Tapis. Dans [les téléchargements de la version](https://github.com/remigl/tapis/releases/tag/v0.10.0), récupère le fichier de ton système et compare son SHA-256 avec SHA256SUMS. Pour la plupart des PC Windows, choisis [tapis-v0.10.0-windows-amd64.exe](https://github.com/remigl/tapis/releases/download/v0.10.0/tapis-v0.10.0-windows-amd64.exe).
 4. Sous Windows 10 ou 11, lance le fichier finissant par **windows-amd64.exe** pour un PC Intel ou AMD, **windows-arm64.exe** pour Windows ARM. Sous Linux, suis la section ci-dessous. Laisse Tapis ouvert dans la zone de notification.
 5. Attends **Tapis sécurisé via Tailscale**. Si le QR ne s’affiche pas, clique sur l’icône et choisis **Afficher le QR code**. Le code expire dans cinq minutes. Ne le partage pas.
 6. Scanne avec l’appareil photo. Ouvre le lien HTTPS dans Safari ou Chrome. Refuse toute alerte de certificat. Compare les six chiffres sur les deux écrans et autorise la demande sur le PC uniquement s’ils correspondent.
@@ -56,7 +56,7 @@ Pour le lancer avec ta session, voir [`packaging/linux/tapis.service`](packaging
 
 **Disposition clavier.** uinput envoie des touches physiques : Tapis doit connaître ta disposition pour taper les caractères. Il la lit dans le système (`/etc/default/keyboard`, `/etc/vconsole.conf`) ou tu peux passer `--layout`. Intégrées : `us`, `fr`, `be` (AZERTY belge, accents circonflexes et trémas compris). Les caractères absents de ta disposition sont tapés avec la méthode Unicode Ctrl+Maj+U (applis GTK/Qt/IBus). Ajouter une disposition, c'est quelques lignes dans [`internal/input/layouts.go`](internal/input/layouts.go).
 
-Renomme le fichier extrait en `tapis` avant l’installation. Tailscale doit autoriser ton compte à utiliser Serve. Si les droits manquent, consulte l’administrateur du PC. Ne lance pas Tapis en tant que root.
+Renomme le fichier téléchargé en `tapis` avant l’installation. Tailscale doit autoriser ton compte à utiliser Serve. Si les droits manquent, consulte l’administrateur du PC. Ne lance pas Tapis en tant que root.
 
 ## Compiler
 

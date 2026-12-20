@@ -34,8 +34,8 @@ import (
 var version = "dev"
 
 const (
-	helpURL   = "https://github.com/remigl/tapis/blob/feature/tailscale-only/DEPANNAGE.md"
-	helpURLFR = "https://github.com/remigl/tapis/blob/feature/tailscale-only/DEPANNAGE.md"
+	helpURL   = "https://github.com/remigl/tapis/blob/v0.10.0/DEPANNAGE.md"
+	helpURLFR = "https://github.com/remigl/tapis/blob/v0.10.0/DEPANNAGE.md"
 )
 
 func defaultDir() string {
