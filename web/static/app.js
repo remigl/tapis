@@ -827,6 +827,7 @@ const HOLD_MS = 800;
 for (const b of $$('[data-sys]')) {
   let start = 0, frame = 0;
   const reset = () => { cancelAnimationFrame(frame); start = 0; b.style.setProperty('--p', 0); b.classList.remove('done'); };
+  resetRepeats.add(reset);
   const tick = (now) => {
     const p = Math.min((now - start) / HOLD_MS, 1);
     b.style.setProperty('--p', p);

@@ -64,7 +64,7 @@ func dialFrom(addr, src string) (*tls.Conn, error) {
 	if src != "" {
 		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(src)}
 	}
-	return tls.DialWithDialer(d, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	return tls.DialWithDialer(d, "tcp", addr, &tls.Config{RootCAs: rootsFor(addr)})
 }
 
 func wsOpen(addr, src, origin string) (net.Conn, *bufio.Reader, int) {
@@ -111,7 +111,7 @@ func TestAttacks(t *testing.T) {
 	}
 	addr, logs, events := startServer(t)
 	origin := "https://" + addr
-	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: rootsFor(addr)}}}
 
 	t.Run("foreign Host refused (DNS rebinding)", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", "https://"+addr+"/", nil)
@@ -221,7 +221,7 @@ func TestAttacks(t *testing.T) {
 		}
 	})
 	t.Run("TLS 1.2 refused", func(t *testing.T) {
-		if _, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, MaxVersion: tls.VersionTLS12}); err == nil {
+		if _, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: rootsFor(addr), MaxVersion: tls.VersionTLS12}); err == nil {
 			t.Fatal("TLS 1.2 accepted")
 		}
 	})

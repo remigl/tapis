@@ -23,6 +23,8 @@ jobs:
         with:
           # Latest stable Go: releases always get the newest standard-library security fixes.
           go-version: stable
+      - name: Vérifier la reconnexion mobile sans rejeu
+        run: node web/reconnect.test.cjs
       - name: Format
         run: test -z "$(gofmt -l .)"
       - name: Vet (Linux and Windows)

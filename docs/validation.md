@@ -1,6 +1,6 @@
 # Validation de v0.10.0-rc.1
 
-Le serveur de test utilise une identité simulée et un injecteur factice. Ces résultats ne prouvent pas la compatibilité avec un vrai téléphone ni le bon fonctionnement de Serve sur le tailnet. La CI Linux vérifie notamment les accès concurrents et les origines. [Contrôles GitHub](https://github.com/remigl/tapis/pull/6/checks).
+Le test Node `node web/reconnect.test.cjs` exécute le client avec un navigateur et un WebSocket simulés. Le serveur de test utilise une identité simulée et un injecteur factice. Ces résultats ne prouvent pas la compatibilité avec un vrai téléphone ni le bon fonctionnement de Serve sur le tailnet. La CI Linux vérifie notamment les accès concurrents et les origines. [Contrôles GitHub](https://github.com/remigl/tapis/pull/6/checks).
 
 Sous Windows amd64 avec Go 1.27.5, tests Go et analyse go vet pour Windows et Linux réussis. Les quatre variantes compilent. Sur 1 000 déplacements simulés, environ 0,148 ms par commande autorisée, lecture du magasin comprise. La mesure exclut Internet, le VPN et les périphériques physiques. Reproduction avec `go test ./internal/server -bench BenchmarkAuthorizedMove -benchtime=1000x`.
 
@@ -15,7 +15,7 @@ Sous Windows amd64 avec Go 1.27.5, tests Go et analyse go vet pour Windows et Li
 | P5 | Deux accès Internet distincts | Pavé et clavier opérationnels via Tailscale | Essai physique à réaliser | Non testé | — |
 | P6 | Téléphone déjà appairé | Clé et nœud reconnus | Authentification et remplacement de session vérifiés | Réussi en simulation | Clé liée au nœud |
 | P7 | Nouvel appareil | Accord explicite et QR unique | Accord, refus et consommation vérifiés | Réussi en simulation | Confirmation obligatoire |
-| P8 | Passage du Wi-Fi à la 5G | Reprise sans frappe différée | Reconnexion simulée seulement | Non testé | — |
+| P8 | Passage du Wi-Fi à la 5G | Reprise sans frappe différée | Client simulé, seuls auth et prefs sont réémis | Non testé | — |
 | P9 | Reprise de veille | Nouvelle session authentifiée | Essai physique à réaliser | Non testé | — |
 | P10 | Redémarrage du PC | Démarrage et attente du VPN | Essai physique à réaliser | Non testé | — |
 | P11 | Trajet direct | Contrôle fonctionnel | Essai physique à réaliser | Non testé | — |

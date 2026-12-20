@@ -3,14 +3,26 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"github.com/remigl/tapis/internal/certs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
+
+// Only trust the ephemeral CA of this test's server. Never modify OS roots.
+var fixtureRoots sync.Map
+
+func rootsFor(addr string) *x509.CertPool {
+	if pool, ok := fixtureRoots.Load(addr); ok {
+		return pool.(*x509.CertPool)
+	}
+	return x509.NewCertPool()
+}
 
 func startFixture(t *testing.T, s *Server, ctx context.Context) {
 	s.lookup = func(_ context.Context, a string) (peer, error) {
@@ -22,6 +34,10 @@ func startFixture(t *testing.T, s *Server, ctx context.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	roots := x509.NewCertPool()
+	roots.AddCert(id.CACert)
+	fixtureRoots.Store(addr, roots)
+	t.Cleanup(func() { fixtureRoots.Delete(addr) })
 	srv, err := s.httpServer()
 	if err != nil {
 		t.Fatal(err)
