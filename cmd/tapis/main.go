@@ -174,7 +174,7 @@ func main() {
 			fmt.Println(srvRef.Status(), strings.Join(srvRef.URLs(), " "))
 			if len(srvRef.URLs()) != 0 && interactive() {
 				devices, _ := srvRef.Store.List()
-				if len(devices) == 0 || *pair {
+				if !hasBound(devices) || *pair {
 					showPairing(srvRef, *dir)
 				}
 			}
@@ -183,7 +183,7 @@ func main() {
 	}
 	cfg.OnSessionsChanged = func() {
 		trayRefresh()
-		if gui && len(srvRef.Connected()) > 0 {
+		if len(srvRef.Connected()) > 0 {
 			notifyConnected()
 		}
 	}
@@ -195,6 +195,7 @@ func main() {
 		fail(err)
 	}
 	srvRef = srv
+	removeQR(*dir)
 	if gui {
 		runGUI(srv, logger, *port, *dir, *pair, *noFW)
 		return
@@ -229,7 +230,9 @@ func showPairing(srv *server.Server, dir string) {
 	}
 	fmt.Println("Scannez ce QR code avec votre téléphone.")
 	fmt.Println()
-	fmt.Print(code.Terminal())
+	if interactive() {
+		fmt.Print(code.Terminal())
+	}
 	fmt.Println()
 	pngPath := filepath.Join(dir, "pairing-qr.png")
 	if f, err := os.OpenFile(pngPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err == nil {
@@ -264,7 +267,7 @@ func console(ctx context.Context, cancel func(), srv *server.Server, dir string)
 		case "d", "devices":
 			listDevices(dir)
 			if s := srv.Sessions(); len(s) > 0 {
-				fmt.Println("Connected now:", strings.Join(s, ", "))
+				fmt.Println("Connectés", strings.Join(s, ", "))
 			}
 		case "r", "revoke":
 			if len(f) < 2 {
@@ -282,7 +285,7 @@ func console(ctx context.Context, cancel func(), srv *server.Server, dir string)
 			cancel()
 			return
 		default:
-			fmt.Println("Commands: [p]air a new phone, [d]evices, [r <id>] revoke, [q]uit")
+			fmt.Println("p = QR, d = appareils, r <id> = révoquer, q = quitter")
 		}
 	}
 }
@@ -299,7 +302,7 @@ func listDevices(dir string) {
 		return
 	}
 	if len(devs) == 0 {
-		fmt.Println("No paired phones.")
+		fmt.Println("Aucun téléphone appairé.")
 		return
 	}
 	fmt.Printf("%-10s %-28s %-17s %s\n", "ID", "NAME", "PAIRED", "LAST SEEN")
@@ -327,7 +330,7 @@ func revoke(dir, id string) {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			return
 		}
-		fmt.Println("All phones unpaired.")
+		fmt.Println("Tous les téléphones ont été révoqués.")
 		return
 	}
 	ok, err := st.Revoke(id)
@@ -335,9 +338,9 @@ func revoke(dir, id string) {
 	case err != nil:
 		fmt.Fprintln(os.Stderr, "error:", err)
 	case !ok:
-		fmt.Println("No phone with id", id)
+		fmt.Println("Identifiant inconnu", id)
 	default:
-		fmt.Println("Phone", id, "unpaired.")
+		fmt.Println("Téléphone", id, "révoqué.")
 	}
 }
 
@@ -361,12 +364,12 @@ func (a *approver) ask(name, ip, code string) bool {
 	a.pending = ch
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); a.pending = nil; a.mu.Unlock() }()
-	fmt.Printf("\n>>> New phone %q (%s) wants to pair.\n>>> Check that the phone shows the code %s %s.\n>>> Allow it? Type y (yes) or n (no), then Enter: ", name, ip, code[:3], code[3:])
+	fmt.Printf("\n>>> Demande d’appairage de %q (%s).\n>>> Vérifiez sur le téléphone le code %s %s.\n>>> Autoriser ? Tapez o (oui) ou n (non), puis Entrée. ", name, ip, code[:3], code[3:])
 	select {
 	case ok := <-ch:
 		return ok
 	case <-time.After(60 * time.Second):
-		fmt.Println("\n>>> No answer: pairing refused.")
+		fmt.Println("\n>>> Délai dépassé, appairage refusé.")
 		return false
 	}
 }
@@ -382,12 +385,12 @@ func (a *approver) answer(line string) bool {
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes", "o", "oui":
 		ch <- true
-		fmt.Println(">>> Phone allowed.")
+		fmt.Println(">>> Téléphone autorisé.")
 	case "n", "no", "non":
 		ch <- false
-		fmt.Println(">>> Phone refused.")
+		fmt.Println(">>> Téléphone refusé.")
 	default:
-		fmt.Print(">>> Type y (yes) or n (no), then Enter: ")
+		fmt.Print(">>> Tapez o (oui) ou n (non), puis Entrée. ")
 		return true
 	}
 	a.mu.Lock()
@@ -407,3 +410,12 @@ func (fakeFocus) Editable(bool) bool {
 	return true
 }
 func (fakeFocus) Close() {}
+
+func hasBound(ds []store.Device) bool {
+	for _, d := range ds {
+		if d.Node != "" {
+			return true
+		}
+	}
+	return false
+}

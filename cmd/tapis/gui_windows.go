@@ -99,15 +99,12 @@ func runGUI(srv *server.Server, logger *log.Logger, port int, dir string, pair, 
 		logger.Printf("new pairing code shown")
 		return winui.Pairing{URL: strings.Split(urls[0], "#")[0], Code: code}
 	}
-	devs, _ := srv.Store.List()
 	srv.SetAddressCallback(func() {
+		devs, _ := srv.Store.List()
 		winui.CloseQR()
 		winui.Notify("Tapis", srv.Status())
-		if len(srv.URLs()) > 0 && (pair || len(devs) == 0) {
-			devs, _ = srv.Store.List()
-			if pair || len(devs) == 0 {
-				winui.ShowQR(newPairing())
-			}
+		if len(srv.URLs()) > 0 && (pair || !hasBound(devs)) {
+			winui.ShowQR(newPairing())
 		}
 	})
 

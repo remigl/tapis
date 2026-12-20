@@ -76,10 +76,10 @@ type Server struct {
 	conns       int
 	connsByIP   map[string]int
 	seqs        map[string]uint64 // last keystroke number per device/page
-	notes       map[string]time.Time
-	sessions    map[*session]struct{}
-	rawConns    int
-	rawByIP     map[string]int
+
+	sessions map[*session]struct{}
+	rawConns int
+	rawByIP  map[string]int
 
 	access     sync.RWMutex
 	endpoint   string
@@ -202,11 +202,14 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			http.Error(w, "refusé", 403)
 			return
 		}
-		who, err := s.lookup(r.Context(), r.RemoteAddr)
+		proxy := r.RemoteAddr
+		who, err := s.lookup(r.Context(), proxy)
 		if err != nil || who.ID == "" || !s.live(epoch) {
 			http.Error(w, "connexion non autorisée", 403)
 			return
 		}
+
+		who.proxy = proxy
 		r = r.WithContext(context.WithValue(r.Context(), peerKey{}, who))
 		r.RemoteAddr = net.JoinHostPort(who.IP, "0")
 		r = r.WithContext(context.WithValue(r.Context(), epochKey{}, epoch))
@@ -318,13 +321,9 @@ func (s *Server) Connected() []string {
 
 // Disconnect closes the sessions of a device (after revocation).
 func (s *Server) Disconnect(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for sess := range s.sessions {
-		if id == "" || sess.dev.ID == id {
-			sess.stopped.Store(true)
-			sess.conn.Close()
-		}
+	// Closing a counted connection releases its slot under s.mu.
+	for _, sess := range s.stopSessions(id) {
+		sess.conn.Abort()
 	}
 }
 
@@ -386,7 +385,7 @@ const (
 	// arrives (the same page reconnecting replaces its session at once).
 	staleAfter = 12 * time.Second
 	// sessionTimeout: a session silent for this long is closed.
-	sessionTimeout = 35 * time.Second
+	sessionTimeout = 16 * time.Second
 )
 
 // Binary messages (little endian). Pointer motion, scrolling, text and
@@ -435,7 +434,7 @@ func (s *Server) evictStale(match, always func(*session) bool, wait time.Duratio
 	for _, v := range victims {
 		s.cfg.Log.Print("État de session modifié")
 		v.stopped.Store(true)
-		v.conn.Close()
+		v.conn.Abort()
 	}
 	deadline := time.Now().Add(wait)
 	for len(victims) > 0 && time.Now().Before(deadline) {
@@ -574,6 +573,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		current, err := s.lookup(r.Context(), who.proxy)
+		if err != nil || current.ID != who.ID {
+			return
+		}
 		s.access.RLock()
 		if !s.ready() || s.generation != epoch {
 			s.access.RUnlock()
@@ -663,9 +666,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-t.C:
 				// No keepalive needed here: the phone's heartbeat does it.
-				if !s.live(epoch) || !s.Store.Exists(dev.ID) {
-					s.cfg.Log.Print("État de session modifié")
-					conn.Close()
+				current, err := s.lookup(r.Context(), who.proxy)
+				if err != nil || current.ID != who.ID || !s.live(epoch) || !s.Store.Exists(dev.ID) {
+					sess.stopped.Store(true)
+					conn.Abort()
 					return
 				}
 			}
@@ -675,7 +679,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	for {
 		// The app sends a heartbeat every 2 s: 15 s of silence means the
 		// connection is dead (phone out of range, Wi-Fi roaming…).
-		conn.SetReadDeadline(time.Now().Add(sessionTimeout))
+		timeout := sessionTimeout
+		for _, held := range sess.keys {
+			if held {
+				timeout = 6 * time.Second
+			}
+		}
+		for _, held := range sess.buttons {
+			if held {
+				timeout = 6 * time.Second
+			}
+		}
+		conn.SetReadDeadline(time.Now().Add(timeout))
 		raw, err := conn.ReadMessage()
 		if err != nil {
 			return
@@ -942,7 +957,7 @@ func (s *Server) dispatch(sess *session, m *message) error {
 			return err
 		}
 		s.cfg.Log.Print("État de session modifié")
-		sess.conn.Close()
+		sess.conn.Abort()
 		return nil
 	case "sys":
 		a := system.Action(m.A)
@@ -985,7 +1000,7 @@ func (s *Server) release(sess *session) {
 func (s *Server) SetAddressCallback(f func()) { s.cfg.OnAddressChanged = f }
 
 // End stops a session without revoking the pairing.
-func (s *Server) End(id string) {
+func (s *Server) stopSessions(id string) []*session {
 	s.mu.Lock()
 	var old []*session
 	for sess := range s.sessions {
@@ -995,7 +1010,10 @@ func (s *Server) End(id string) {
 		}
 	}
 	s.mu.Unlock()
-	for _, sess := range old {
+	return old
+}
+func (s *Server) End(id string) {
+	for _, sess := range s.stopSessions(id) {
 		s.send(sess.conn, map[string]string{"t": "ended"})
 		sess.conn.Close()
 	}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"log"
+	"os/exec"
 
 	"github.com/remigl/tapis/internal/server"
 )
@@ -16,4 +17,6 @@ func guiAddressChanged([]string)                                  {}
 func guiPairingUsed()                                             {}
 func runGUI(*server.Server, *log.Logger, int, string, bool, bool) {}
 
-func notifyConnected() {}
+func notifyConnected() {
+	go exec.Command("/usr/bin/notify-send", "Tapis", "Téléphone connecté").Run()
+}

@@ -15,7 +15,7 @@ import (
 func startFixture(t *testing.T, s *Server, ctx context.Context) {
 	s.lookup = func(_ context.Context, a string) (peer, error) {
 		ip, _, _ := net.SplitHostPort(a)
-		return peer{ip, ip}, nil
+		return peer{ID: ip, IP: ip}, nil
 	}
 	addr := "127.0.0.1:" + strconv.Itoa(s.cfg.Port)
 	id, err := certs.Load(s.cfg.Dir, []net.IP{net.ParseIP("127.0.0.1")})

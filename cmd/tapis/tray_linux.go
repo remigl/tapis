@@ -25,21 +25,7 @@ var (
 	tray   *sni.Tray
 )
 
-func linuxFrench() bool {
-	for _, v := range []string{"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"} {
-		if l := os.Getenv(v); l != "" {
-			return strings.HasPrefix(l, "fr")
-		}
-	}
-	return false
-}
-
-func ltr(fr, en string) string {
-	if linuxFrench() {
-		return fr
-	}
-	return en
-}
+func ltr(fr, en string) string { return fr }
 
 func trayRefresh() {
 	trayMu.Lock()

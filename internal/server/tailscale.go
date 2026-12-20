@@ -27,7 +27,7 @@ const retry = "🟡 Reconnexion en cours"
 
 type peerKey struct{}
 type epochKey struct{}
-type peer struct{ ID, IP string }
+type peer struct{ ID, IP, proxy string }
 
 func cli() string {
 	if runtime.GOOS == "windows" {
@@ -67,7 +67,7 @@ func identify(ctx context.Context, addr string) (peer, error) {
 	if query(ctx, &w, "whois", "--json", "--proto=tcp", addr) == nil && w.Node.StableID != "" && !w.Node.Expired && w.Node.User != 0 && w.Node.User == w.UserProfile.ID {
 		for _, p := range w.Node.Addresses {
 			if p.IsSingleIP() && tailIP(p.Addr()) {
-				return peer{w.Node.StableID, p.Addr().String()}, nil
+				return peer{ID: w.Node.StableID, IP: p.Addr().String()}, nil
 			}
 		}
 	}
@@ -78,6 +78,7 @@ func tailIP(ip netip.Addr) bool {
 }
 
 type status struct {
+	Version      string
 	BackendState string
 	Self         struct {
 		ID, DNSName     string
@@ -87,9 +88,14 @@ type status struct {
 	TailscaleIPs []netip.Addr
 }
 
+func supported(v string) bool {
+	var major, minor, patch int
+	n, _ := fmt.Sscanf(v, "%d.%d.%d", &major, &minor, &patch)
+	return n == 3 && (major > 1 || major == 1 && (minor > 106 || minor == 106 && patch >= 6))
+}
 func (v status) domain() string {
 	name := strings.TrimSuffix(v.Self.DNSName, ".")
-	if v.BackendState != "Running" || !v.Self.Online || v.Self.Expired || v.Self.ID == "" || !strings.HasSuffix(name, ".ts.net") || !slices.Contains(v.CertDomains, name) || !slices.ContainsFunc(v.TailscaleIPs, tailIP) {
+	if !supported(v.Version) || v.BackendState != "Running" || !v.Self.Online || v.Self.Expired || v.Self.ID == "" || !strings.HasSuffix(name, ".ts.net") || !slices.Contains(v.CertDomains, name) || !slices.ContainsFunc(v.TailscaleIPs, tailIP) {
 		return ""
 	}
 	return name
@@ -166,7 +172,7 @@ func (s *Server) transition(state, host string) {
 	}
 	s.endpoint = host
 	s.state = state
-	s.until = time.Now().Add(2500 * time.Millisecond)
+	s.until = time.Now().Round(0).Add(2500 * time.Millisecond)
 	s.access.Unlock()
 	if changed && s.cfg.OnAddressChanged != nil {
 		s.cfg.OnAddressChanged()
@@ -229,6 +235,8 @@ func (s *Server) Run(ctx context.Context) error {
 			var v status
 			if query(ctx, &v, "status", "--json", "--peers=false") != nil {
 				s.transition(blocked, "")
+			} else if !supported(v.Version) {
+				s.transition("🔴 Mettez Tailscale à jour (1.106.6 ou ultérieur)", "")
 			} else if v.domain() == "" {
 				if v.BackendState == "Running" && v.Self.Online {
 					s.transition("🟠 Vérifiez MagicDNS et les certificats HTTPS", "")
@@ -253,7 +261,7 @@ func (s *Server) servePrivate(parent context.Context, v status) {
 		s.transition("🔴 Serve indisponible ou port déjà utilisé", "")
 		return
 	}
-	ln, e := net.Listen("tcp4", "127.0.0.1:0")
+	ln, e := privateListener()
 	if e != nil {
 		s.transition(blocked, "")
 		return
@@ -323,3 +331,4 @@ func (s *Server) servePrivate(parent context.Context, v status) {
 		}
 	}
 }
+func privateListener() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
