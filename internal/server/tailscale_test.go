@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/remigl/tapis/internal/input"
+	"io"
+	"log"
 	"net"
 	"net/netip"
 	"strings"
@@ -152,5 +155,51 @@ func TestLoopbackListener(t *testing.T) {
 	cancel()
 	if _, err := identify(ctx, ln.Addr().String()); err == nil {
 		t.Fatal("no identity expected")
+	}
+}
+
+func TestExpiredPairAndLease(t *testing.T) {
+	s, addr, _ := startServerWith(t)
+	_, token, _ := strings.Cut(s.NewPairing()[0], "#pair=")
+	s.mu.Lock()
+	s.pairExpires = time.Now().Add(-time.Second)
+	s.mu.Unlock()
+	if s.consumePairing(token) {
+		t.Fatal("expired QR accepted")
+	}
+	s.access.Lock()
+	s.endpoint = "expired.example.ts.net"
+	s.until = time.Now().Add(-time.Second)
+	epoch := s.generation
+	s.access.Unlock()
+	if s.live(epoch) || s.Status() == healthy || len(s.NewPairing()) != 0 {
+		t.Fatal("expired status accepted")
+	}
+	s.transition(healthy, addr)
+	if s.live(epoch) {
+		t.Fatal("old session became valid")
+	}
+}
+
+func BenchmarkAuthorizedMove(b *testing.B) {
+	s, e := New(Config{Dir: b.TempDir(), Injector: &input.Logger{W: io.Discard}, Log: log.New(io.Discard, "", 0)})
+	if e != nil {
+		b.Fatal(e)
+	}
+	dev, _, e := s.Store.AddBound("test", "test")
+	if e != nil {
+		b.Fatal(e)
+	}
+	s.transition(healthy, "pc.example.ts.net")
+	sess := &session{epoch: s.generation, dev: dev}
+	m := message{T: "move", X: 1, Y: 1}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i%100 == 0 {
+			s.until = time.Now().Add(2500 * time.Millisecond)
+		}
+		if !s.command(sess, &m) {
+			b.Fatal("refused")
+		}
 	}
 }

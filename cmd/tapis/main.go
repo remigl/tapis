@@ -34,8 +34,8 @@ import (
 var version = "dev"
 
 const (
-	helpURL   = "https://github.com/remigl/tapis/blob/main/TROUBLESHOOTING.md"
-	helpURLFR = "https://github.com/remigl/tapis/blob/main/DEPANNAGE.md"
+	helpURL   = "https://github.com/remigl/tapis/blob/feature/tailscale-only/DEPANNAGE.md"
+	helpURLFR = "https://github.com/remigl/tapis/blob/feature/tailscale-only/DEPANNAGE.md"
 )
 
 func defaultDir() string {
@@ -47,13 +47,13 @@ func defaultDir() string {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `Tapis %s - use your phone as a trackpad and keyboard (Tailscale uniquement)
+	fmt.Fprintf(os.Stderr, `Tapis %s - pavé tactile et clavier à distance (Tailscale uniquement)
 
 Usage:
-  tapis [flags]          start the server
-  tapis devices          list paired phones
-  tapis revoke <id|all>  unpair a phone (or all of them)
-  tapis version          print the version
+  tapis [flags]          démarrer le serveur
+  tapis devices          lister les téléphones
+  tapis revoke <id|all>  révoquer un téléphone ou tous
+  tapis version          afficher la version
 
 Flags:
 `, version)
@@ -72,14 +72,14 @@ func main() {
 			return
 		}
 	}
-	port := flag.Int("port", 47800, "TCP port to listen on")
-	dir := flag.String("config", defaultDir(), "configuration directory")
-	layout := flag.String("layout", "auto", "keyboard layout of this computer, Linux only ("+strings.Join(input.LayoutNames(), ", ")+")")
-	pair := flag.Bool("pair", false, "show a pairing QR code at startup even if phones are already paired")
-	dry := flag.Bool("dry-run", false, "test without injection or recording")
+	port := flag.Int("port", 47800, "port TCP privé de Serve")
+	dir := flag.String("config", defaultDir(), "dossier de configuration")
+	layout := flag.String("layout", "auto", "disposition du clavier sous Linux ("+strings.Join(input.LayoutNames(), ", ")+")")
+	pair := flag.Bool("pair", false, "afficher le QR code au démarrage")
+	dry := flag.Bool("dry-run", false, "tester sans injection ni journalisation des entrées")
 	noSmooth := flag.Bool("no-smooth", false, "disable pointer motion smoothing")
-	noFW := flag.Bool("no-firewall", false, "do not configure Windows Firewall automatically")
-	forceConsole := flag.Bool("console", false, "Windows: run in this console instead of the notification area")
+	flag.Bool("no-firewall", false, "compatibilité uniquement, aucune ouverture du pare-feu")
+	forceConsole := flag.Bool("console", false, "Windows, utiliser la console")
 	flag.Usage = usage
 	if len(os.Args) > 1 {
 		attachConsole() // Windows GUI build started from a terminal: print there
@@ -117,8 +117,8 @@ func main() {
 		if gui {
 			guiError(err)
 		} else {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			fmt.Fprintln(os.Stderr, "Help:", helpURL)
+			fmt.Fprintln(os.Stderr, "erreur :", err)
+			fmt.Fprintln(os.Stderr, "Aide :", helpURL)
 			pauseIfDoubleClicked()
 		}
 		os.Exit(1)
@@ -168,9 +168,7 @@ func main() {
 			return
 		}
 		removeQR(*dir)
-		if gui {
-			guiAddressChanged(srvRef.URLs())
-		} else {
+		if !gui {
 			fmt.Println(srvRef.Status(), strings.Join(srvRef.URLs(), " "))
 			if len(srvRef.URLs()) != 0 && interactive() {
 				devices, _ := srvRef.Store.List()
@@ -197,7 +195,7 @@ func main() {
 	srvRef = srv
 	removeQR(*dir)
 	if gui {
-		runGUI(srv, logger, *port, *dir, *pair, *noFW)
+		runGUI(srv, logger, *dir, *pair)
 		return
 	}
 
@@ -210,8 +208,8 @@ func main() {
 	go console(ctx, cancel, srv, *dir)
 
 	if err := srv.Run(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		fmt.Fprintln(os.Stderr, "Help:", helpURL)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
+		fmt.Fprintln(os.Stderr, "Aide :", helpURL)
 		pauseIfDoubleClicked()
 		os.Exit(1)
 	}
@@ -293,21 +291,24 @@ func console(ctx context.Context, cancel func(), srv *server.Server, dir string)
 func listDevices(dir string) {
 	st, err := store.Open(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
 		return
 	}
 	devs, err := st.List()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
 		return
 	}
-	if len(devs) == 0 {
+	if !hasBound(devs) {
 		fmt.Println("Aucun téléphone appairé.")
 		return
 	}
-	fmt.Printf("%-10s %-28s %-17s %s\n", "ID", "NAME", "PAIRED", "LAST SEEN")
+	fmt.Printf("%-10s %-28s %-17s %s\n", "ID", "NOM", "APPAIRÉ", "VU LE")
 	for _, d := range devs {
-		seen := "never"
+		if d.Node == "" {
+			continue
+		}
+		seen := "jamais"
 		if !d.LastSeen.IsZero() {
 			seen = d.LastSeen.Local().Format(time.DateTime)
 		}
@@ -318,7 +319,7 @@ func listDevices(dir string) {
 func revoke(dir, id string) {
 	st, err := store.Open(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
 		return
 	}
 	if id == "" {
@@ -327,7 +328,7 @@ func revoke(dir, id string) {
 	}
 	if id == "all" {
 		if err := st.RevokeAll(); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
+			fmt.Fprintln(os.Stderr, "erreur :", err)
 			return
 		}
 		fmt.Println("Tous les téléphones ont été révoqués.")
@@ -336,7 +337,7 @@ func revoke(dir, id string) {
 	ok, err := st.Revoke(id)
 	switch {
 	case err != nil:
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
 	case !ok:
 		fmt.Println("Identifiant inconnu", id)
 	default:

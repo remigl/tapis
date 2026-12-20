@@ -6,16 +6,16 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/remigl/tapis/internal/lockscreen"
 	"github.com/remigl/tapis/internal/qr"
 	"github.com/remigl/tapis/internal/server"
 	"github.com/remigl/tapis/internal/winui"
-	"os/exec"
-	"strings"
-	"syscall"
 )
 
 var french = true
@@ -45,14 +45,6 @@ func guiConfirm(name, ip, code string) bool {
 }
 
 func guiPairingUsed() { winui.CloseQR() }
-
-func guiAddressChanged(urls []string) {
-	if len(urls) == 0 {
-		return
-	}
-	winui.Notify("Tapis", tr("Le réseau a changé. Nouvelle adresse : ", "The network changed. New address: ")+urls[0]+
-		tr("\nClique sur l'icône pour afficher le QR code.", "\nClick the icon to show the QR code."))
-}
 
 func lockscreenEnabled() bool { return lockscreen.Installed() }
 
@@ -85,7 +77,7 @@ func setLockscreen(on bool) error {
 	return nil
 }
 
-func runGUI(srv *server.Server, logger *log.Logger, port int, dir string, pair, noFW bool) {
+func runGUI(srv *server.Server, logger *log.Logger, dir string, pair bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	winui.RefreshAutostart()
@@ -108,7 +100,9 @@ func runGUI(srv *server.Server, logger *log.Logger, port int, dir string, pair, 
 		}
 	})
 
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		if err := srv.Run(ctx); err != nil {
 			logger.Printf("server error: %v", err)
 			guiError(err)
@@ -175,7 +169,10 @@ func runGUI(srv *server.Server, logger *log.Logger, port int, dir string, pair, 
 		OpenHelp:         func() { winui.OpenPath(tr(helpURLFR, helpURL)) },
 		Quit: func() {
 			cancel()
-			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+			}
 			winui.Quit()
 		},
 		Ready: func() { winui.Notify("Tapis", srv.Status()) },

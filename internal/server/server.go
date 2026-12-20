@@ -37,7 +37,7 @@ type Config struct {
 	Log      *log.Logger
 	// Smooth enables pointer motion smoothing.
 	Smooth bool
-	// ConfirmPairing, if set, is asked to approve each new phone (on the
+	// ConfirmPairing is required to approve each new phone (on the
 	// computer's side) before it is paired. It may block for a while.
 	// The code is also displayed on the phone, so the user can check that
 	// the request really comes from their phone.
@@ -110,7 +110,7 @@ const (
 	maxRawPerIP     = 32  // simultaneous TCP connections from one address
 )
 
-// New prepares the server: loads the device store and TLS identity.
+// New prepares the server: loads the device store. Only Serve handles TLS.
 func New(cfg Config) (*Server, error) {
 	st, err := store.Open(cfg.Dir)
 	if err != nil {
@@ -253,7 +253,7 @@ func (s *Server) fail(ip string) {
 	if f.count >= maxFailures {
 		f.until = time.Now().Add(lockout)
 		f.count = 0
-		s.cfg.Log.Print("État de session modifié")
+		s.cfg.Log.Print("Trop de tentatives, connexion bloquée une minute")
 	}
 }
 
@@ -432,7 +432,7 @@ func (s *Server) evictStale(match, always func(*session) bool, wait time.Duratio
 	}
 	s.mu.Unlock()
 	for _, v := range victims {
-		s.cfg.Log.Print("État de session modifié")
+		s.cfg.Log.Print("Ancienne session fermée")
 		v.stopped.Store(true)
 		v.conn.Abort()
 	}
@@ -568,7 +568,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			conn.SetReadDeadline(time.Now().Add(confirmTimeout + 5*time.Second))
 			deadline := time.Now().Add(confirmTimeout)
 			if !s.cfg.ConfirmPairing(name, who.IP, code) || !time.Now().Before(deadline) {
-				s.cfg.Log.Print("État de session modifié")
 				s.send(conn, map[string]string{"t": "error", "code": "refused"})
 				return
 			}
@@ -590,7 +589,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		dev = d
 		s.send(conn, map[string]string{"t": "paired", "id": d.ID, "key": key})
-		s.cfg.Log.Print("État de session modifié")
+
 	case "auth":
 		d, ok := s.Store.Verify(m.ID, m.Key)
 		if !ok || d.Node != who.ID {
@@ -632,7 +631,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.access.RUnlock()
 	s.send(conn, mediaMessage(now))
-	s.cfg.Log.Print("État de session modifié")
+
 	if s.cfg.OnSessionsChanged != nil {
 		go s.cfg.OnSessionsChanged()
 	}
@@ -649,7 +648,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			s.nowPlaying = media.Info{}
 		}
 		s.mu.Unlock()
-		s.cfg.Log.Print("État de session modifié")
+
 		if s.cfg.OnSessionsChanged != nil {
 			go s.cfg.OnSessionsChanged()
 		}
@@ -956,7 +955,7 @@ func (s *Server) dispatch(sess *session, m *message) error {
 		if _, err := s.Store.Revoke(sess.dev.ID); err != nil {
 			return err
 		}
-		s.cfg.Log.Print("État de session modifié")
+
 		sess.conn.Abort()
 		return nil
 	case "sys":
@@ -964,9 +963,9 @@ func (s *Server) dispatch(sess *session, m *message) error {
 		if !system.Valid(a) {
 			return fmt.Errorf("bad system action %q", m.A)
 		}
-		s.cfg.Log.Print("État de session modifié")
+
 		s.send(sess.conn, map[string]string{"t": "sys", "a": m.A})
-		// Let the reply reach the phone before the screen locks or sleeps.
+		// Do not queue a delayed action across a disconnect.
 		{
 
 			do := s.cfg.SystemAction

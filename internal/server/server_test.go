@@ -31,7 +31,22 @@ func startFixture(t *testing.T, s *Server, ctx context.Context) {
 		t.Fatal(err)
 	}
 	s.transition(healthy, addr)
-	s.until = time.Now().Add(time.Hour)
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				s.access.Lock()
+				if s.endpoint == addr {
+					s.until = time.Now().Add(2500 * time.Millisecond)
+				}
+				s.access.Unlock()
+			}
+		}
+	}()
 	go srv.Serve(tls.NewListener(limited{ln, s}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{id.TLS}}))
 	go func() { <-ctx.Done(); s.transition(blocked, ""); srv.Close() }()
 }

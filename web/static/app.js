@@ -146,7 +146,7 @@ async function deviceName() {
 //  - a heartbeat detects a dead connection within a few seconds (a phone
 //    moving to another repeater often leaves a "zombie" connection that the
 //    browser would only notice after minutes);
-//  - reconnection is immediate, then retried every second or two, forever;
+//  - reconnection uses backoff up to 12 seconds;
 //  - the screen is only covered after a long outage.
 // Heartbeat: every 2 s while the app is used, every 10 s when idle (saves
 // network and battery). A ping left unanswered for 3.5 s while in use
@@ -313,7 +313,7 @@ function ping() {
 }
 function checkLink() {
   const now = Date.now();
-  const active = now - lastInput < IDLE_AFTER;
+  const active = dragging || anyMod() || now - lastInput < IDLE_AFTER;
   const limit = probing ? DEAD_PROBE : active ? DEAD_ACTIVE : DEAD_IDLE;
   if (pingOutstanding && now - pingOutstanding > limit) { probing = false; dropConnection(); return; }
   if (now - lastPing >= (active ? PING_ACTIVE : PING_IDLE)) ping();
@@ -357,6 +357,9 @@ function encode(obj) {
 function discardInput() {
   stopInertia();
   touches.clear();
+  g = null;
+  rem = { x: 0, y: 0, sx: 0, sy: 0 };
+  scrollVel = { x: 0, y: 0, t: 0 };
   dragging = false;
   lastTapEnd = -Infinity;
   for (const k in mods) mods[k] = 0;

@@ -125,7 +125,10 @@ func (c serveConfig) valid(port, name, target string) bool {
 	}
 	return found == (target != "")
 }
-func (s *Server) ready() bool { return !s.paused && s.endpoint != "" && time.Now().Before(s.until) }
+func (s *Server) ready() bool {
+	remaining := time.Until(s.until)
+	return !s.paused && s.state == healthy && s.endpoint != "" && remaining > 0 && remaining <= 2500*time.Millisecond
+}
 func (s *Server) live(epoch uint64) bool {
 	s.access.RLock()
 	defer s.access.RUnlock()
