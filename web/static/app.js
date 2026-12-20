@@ -10,7 +10,7 @@ const STR = {
   en: {
     connecting: 'Connecting…', reconnecting: 'Reconnecting…', settings: 'Settings', speed: 'Pointer speed', accel: 'Acceleration',
     scroll: 'Scroll speed', natural: 'Natural scrolling', inertia: 'Scroll inertia', tap: 'Tap to click',
-    haptic: 'Vibration feedback', fullscreen: 'Full screen', cert: 'Download certificate',
+    haptic: 'Vibration feedback', fullscreen: 'Full screen',
     language: 'Language', langAuto: 'Automatic (phone language)',
     autokbd: 'Automatic keyboard: opens on a text field, closes on the trackpad',
     forget: 'Forget this computer', done: 'Done', retry: 'Retry', about: 'Tapis · free software (GPL-3.0)',
@@ -19,7 +19,7 @@ const STR = {
     notPairedT: 'Not paired', notPaired: 'Scan the QR code shown by Tapis on your computer.\nIn the Tapis window, type p then Enter to show a new code.',
     badPairT: 'Pairing failed', badPair: 'This code was already used or has expired.\nIn the Tapis window, type p then Enter, and scan the new code.',
     revokedT: 'Phone not paired anymore', revoked: 'This phone was unpaired from the computer.\nScan a new pairing QR code to reconnect.',
-    offlineT: 'Computer unreachable', offline: 'Still trying to reconnect. Check that Tapis is running and that both devices are on the same Wi-Fi network.\nIf a VPN is active on this phone, allow local network access in its settings or turn it off.',
+    offlineT: 'Connection interrupted', offline: 'Check Tailscale on your phone and computer, then reconnect.',
     forgetQ: 'Forget this computer? You will need to scan a QR code again.',
     tabPad: 'Trackpad', tabMedia: 'Media', tabSystem: 'Computer', holdHint: 'Hold a button to confirm',
     lock: 'Lock the computer', sleep: 'Put to sleep', autofs: 'Full screen automatically',
@@ -30,7 +30,7 @@ const STR = {
   fr: {
     connecting: 'Connexion…', reconnecting: 'Reconnexion…', settings: 'Réglages', speed: 'Vitesse du pointeur', accel: 'Accélération',
     scroll: 'Vitesse de défilement', natural: 'Défilement naturel', inertia: 'Inertie du défilement',
-    tap: 'Toucher pour cliquer', haptic: 'Vibrations', fullscreen: 'Plein écran', cert: 'Télécharger le certificat',
+    tap: 'Toucher pour cliquer', haptic: 'Vibrations', fullscreen: 'Plein écran',
     language: 'Langue', langAuto: 'Automatique (langue du téléphone)',
     autokbd: 'Clavier automatique : s’ouvre sur un champ de texte, se ferme sur le trackpad',
     forget: 'Oublier cet ordinateur', done: 'OK', retry: 'Réessayer', about: 'Tapis · logiciel libre (GPL-3.0)',
@@ -39,7 +39,7 @@ const STR = {
     notPairedT: 'Pas encore appairé', notPaired: 'Scanne le QR code affiché par Tapis sur ton ordinateur.\nDans la fenêtre Tapis, tape p puis Entrée pour afficher un nouveau code.',
     badPairT: 'Appairage refusé', badPair: 'Ce code a déjà servi ou a expiré.\nDans la fenêtre Tapis, tape p puis Entrée et scanne le nouveau code.',
     revokedT: 'Téléphone désappairé', revoked: 'Ce téléphone a été retiré de l’ordinateur.\nScanne un nouveau QR code pour te reconnecter.',
-    offlineT: 'Ordinateur injoignable', offline: 'Nouvelle tentative en continu. Vérifie que Tapis tourne et que les deux appareils sont sur le même Wi-Fi.\nSi un VPN est actif sur ce téléphone, autorise l’accès au réseau local dans ses réglages ou désactive-le.',
+    offlineT: 'Connexion interrompue', offline: 'Vérifiez que Tailscale est activé sur votre téléphone et votre ordinateur.',
     forgetQ: 'Oublier cet ordinateur ? Il faudra rescanner un QR code.',
     tabPad: 'Trackpad', tabMedia: 'Médias', tabSystem: 'Ordinateur', holdHint: 'Maintiens un bouton pour confirmer',
     lock: 'Verrouiller l’ordinateur', sleep: 'Mettre en veille', autofs: 'Plein écran automatique',
@@ -146,8 +146,7 @@ async function deviceName() {
 //  - a heartbeat detects a dead connection within a few seconds (a phone
 //    moving to another repeater often leaves a "zombie" connection that the
 //    browser would only notice after minutes);
-//  - reconnection is immediate, then retried every second or two, forever;
-//  - keys and text typed during a short outage are sent after reconnecting;
+//  - reconnection uses backoff up to 12 seconds;
 //  - the screen is only covered after a long outage.
 // Heartbeat: every 2 s while the app is used, every 10 s when idle (saves
 // network and battery). A ping left unanswered for 3.5 s while in use
@@ -162,32 +161,28 @@ let pingOutstanding = 0; // time of the oldest unanswered ping (0: none)
 let probing = false;     // quick check after a pause: answer expected fast
 const DEAD_PROBE = 2000;
 const CONNECT_TIMEOUT = 4000;
-const QUEUE_MAX_AGE = 20000; // keys typed during an outage are kept this long
 let lastRx = 0;
 let heartbeat = 0;
 let connectTimer = 0;
 let offlineSince = 0;
 let attempt = 0;
-// Keystrokes are numbered; the computer acknowledges them. After a
-// connection loss, unacknowledged ones are sent again (the computer ignores
-// those it already typed), so nothing is lost and nothing is doubled.
+// Keep sequence numbers only. Never queue input across a disconnect.
+const resetRepeats = new Set();
 const streamId = (() => {
   const b = new Uint8Array(9);
   crypto.getRandomValues(b);
   return btoa(String.fromCharCode(...b)).replace(/[+/=]/g, (c) => ({ '+': '-', '/': '_', '=': '' }[c]));
 })();
 let seq = 0;
-let unacked = []; // { q, at, obj }
 function acknowledge(q) {
   if (typeof q !== 'number') return;
   if (q > seq) seq = q;
-  unacked = unacked.filter((u) => u.q > q);
 }
 
 function scheduleReconnect() {
   clearTimeout(retryTimer);
   if (fatal || document.visibilityState !== 'visible') return;
-  const delays = [0, 300, 700, 1000, 1500, 2000];
+  const delays = [0, 350, 800, 1600, 3200, 6400, 12000];
   retryTimer = setTimeout(connect, delays[Math.min(attempt, delays.length - 1)]);
   attempt++;
 }
@@ -204,13 +199,14 @@ function dropConnection() {
   clearTimeout(connectTimer);
   if (connected) {
     connected = false;
+    discardInput();
     offlineSince = Date.now();
     showNowPlaying(null);
     if (dragging) dragging = false; // the computer releases buttons itself
   }
   if (!fatal) {
     setStatus('wait', t('reconnecting'));
-    if (offlineSince && Date.now() - offlineSince > 20000) overlay('offlineT', 'offline');
+    if (offlineSince && Date.now() - offlineSince > 3500) overlay('offlineT', 'offline');
     scheduleReconnect();
   }
 }
@@ -282,11 +278,18 @@ function connect() {
         setStatus('ok', msg.host || 'Tapis');
         requestWakeLock();
         sendPrefs();
-        restoreAfterReconnect(msg.q);
+        discardInput();
+        acknowledge(msg.q);
         clearInterval(heartbeat);
         lastPing = Date.now();
         pingOutstanding = 0;
         heartbeat = setInterval(() => { if (ws === sock) checkLink(); }, 500); // local timer only
+        break;
+      case 'ended':
+        fatal = true;
+        dropConnection();
+        setStatus('bad', 'Tapis');
+        overlay('offlineT', 'offline');
         break;
       case 'error':
         fatal = true;
@@ -310,7 +313,7 @@ function ping() {
 }
 function checkLink() {
   const now = Date.now();
-  const active = now - lastInput < IDLE_AFTER;
+  const active = dragging || anyMod() || now - lastInput < IDLE_AFTER;
   const limit = probing ? DEAD_PROBE : active ? DEAD_ACTIVE : DEAD_IDLE;
   if (pingOutstanding && now - pingOutstanding > limit) { probing = false; dropConnection(); return; }
   if (now - lastPing >= (active ? PING_ACTIVE : PING_IDLE)) ping();
@@ -351,35 +354,27 @@ function encode(obj) {
   return JSON.stringify(obj);
 }
 
-function rawSend(obj) {
-  if (ws && ws.readyState === 1) ws.send(encode(obj));
+function discardInput() {
+  stopInertia();
+  touches.clear();
+  g = null;
+  rem = { x: 0, y: 0, sx: 0, sy: 0 };
+  scrollVel = { x: 0, y: 0, t: 0 };
+  dragging = false;
+  lastTapEnd = -Infinity;
+  for (const k in mods) mods[k] = 0;
+  renderMods();
+  for (const stop of resetRepeats) stop();
+  clearTimeout(pending.frame);
+  pending.frame = pending.mx = pending.my = pending.sx = pending.sy = 0;
+  composing = false;
+  resetField();
 }
-
-// Messages worth sending late (what was typed). Pointer motion, scrolling
-// and held buttons are not replayed: they would be wrong after a pause.
-const QUEUEABLE = new Set(['key', 'text']);
 
 function send(obj) {
-  if (QUEUEABLE.has(obj.t)) {
-    obj = { ...obj, q: ++seq };
-    unacked.push({ q: obj.q, at: Date.now(), obj });
-    if (unacked.length > 500) unacked.shift();
-  }
-  if (connected && ws && ws.readyState === 1) {
-    ws.send(encode(obj));
-    return;
-  }
-  if (!ws && !fatal) { attempt = 0; connect(); }
-}
-
-function restoreAfterReconnect(ackQ) {
-  // The computer released held modifiers when the old connection died.
-  for (const k in mods) if (mods[k] === 2) rawSend({ t: 'keydown', k });
-  acknowledge(ackQ);
-  // Older keystrokes are dropped: typing them long after would surprise.
-  const now = Date.now();
-  unacked = unacked.filter((u) => now - u.at <= QUEUE_MAX_AGE);
-  for (const u of unacked) rawSend(u.obj);
+  if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (obj.t === 'key' || obj.t === 'text') obj = { ...obj, q: ++seq };
+  ws.send(encode(obj));
 }
 
 $('#ov-retry').addEventListener('click', () => {
@@ -399,8 +394,10 @@ document.addEventListener('visibilitychange', () => {
     requestWakeLock();
   } else {
     releaseAll();
+    if (connected) dropConnection();
   }
 });
+window.addEventListener('offline', () => { if (ws) dropConnection(); });
 window.addEventListener('online', () => { attempt = 0; if (connected) dropConnection(); else wakeUp(); });
 window.addEventListener('pageshow', wakeUp);
 window.addEventListener('focus', wakeUp);
@@ -637,6 +634,7 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 for (const b of $$('#keys button, #view-media button')) {
   let repeatTimer = 0;
   const stopRepeat = () => { clearTimeout(repeatTimer); clearInterval(repeatTimer); repeatTimer = 0; };
+  resetRepeats.add(stopRepeat);
   b.addEventListener('pointerdown', (e) => {
     e.preventDefault(); // keep the text field focused (keyboard stays open)
     if (b.dataset.mod) { toggleMod(b.dataset.mod); return; }
@@ -829,6 +827,7 @@ const HOLD_MS = 800;
 for (const b of $$('[data-sys]')) {
   let start = 0, frame = 0;
   const reset = () => { cancelAnimationFrame(frame); start = 0; b.style.setProperty('--p', 0); b.classList.remove('done'); };
+  resetRepeats.add(reset);
   const tick = (now) => {
     const p = Math.min((now - start) / HOLD_MS, 1);
     b.style.setProperty('--p', p);

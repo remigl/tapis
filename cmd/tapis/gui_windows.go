@@ -6,17 +6,19 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
-	"github.com/remigl/tapis/internal/firewall"
 	"github.com/remigl/tapis/internal/lockscreen"
 	"github.com/remigl/tapis/internal/qr"
 	"github.com/remigl/tapis/internal/server"
 	"github.com/remigl/tapis/internal/winui"
 )
 
-var french = winui.IsFrench()
+var french = true
 
 func tr(fr, en string) string {
 	if french {
@@ -43,14 +45,6 @@ func guiConfirm(name, ip, code string) bool {
 }
 
 func guiPairingUsed() { winui.CloseQR() }
-
-func guiAddressChanged(urls []string) {
-	if len(urls) == 0 {
-		return
-	}
-	winui.Notify("Tapis", tr("Le réseau a changé. Nouvelle adresse : ", "The network changed. New address: ")+urls[0]+
-		tr("\nClique sur l'icône pour afficher le QR code.", "\nClick the icon to show the QR code."))
-}
 
 func lockscreenEnabled() bool { return lockscreen.Installed() }
 
@@ -83,51 +77,88 @@ func setLockscreen(on bool) error {
 	return nil
 }
 
-func runGUI(srv *server.Server, logger *log.Logger, port int, dir string, pair, noFW bool) {
+func runGUI(srv *server.Server, logger *log.Logger, dir string, pair bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	winui.RefreshAutostart()
 
-	if !noFW {
-		st, err := firewall.Ensure(port, func() {
-			winui.MessageBox("Tapis", tr(
-				"Pour que ton téléphone puisse joindre Tapis, le pare-feu Windows doit l'autoriser sur ton réseau local.\n\nWindows va demander l'autorisation administrateur (une seule fois). La règle n'autorise que Tapis, sur son port, depuis ton réseau local.",
-				"So that your phone can reach Tapis, Windows Firewall must allow it on your local network.\n\nWindows will ask for administrator permission (once). The rule only allows Tapis, on its port, from your local network."),
-				false, false)
-		})
-		logger.Printf("firewall: %v %v", st, err)
-		if st == firewall.Failed {
-			winui.MessageBox("Tapis", tr("Le pare-feu n'a pas pu être configuré : ton téléphone risque de ne pas pouvoir se connecter.\n\n",
-				"The firewall could not be configured: your phone may not be able to connect.\n\n")+err.Error(), false, true)
-		}
-	}
-
 	newPairing := func() winui.Pairing {
 		urls := srv.NewPairing()
+		if len(urls) == 0 {
+			return winui.Pairing{URL: srv.Status()}
+		}
 		code, _ := qr.Encode(urls[0])
 		logger.Printf("new pairing code shown")
-		return winui.Pairing{URL: urls[0], Other: urls[1:], Code: code}
+		return winui.Pairing{URL: strings.Split(urls[0], "#")[0], Code: code}
 	}
-	devs, _ := srv.Store.List()
+	srv.SetAddressCallback(func() {
+		devs, _ := srv.Store.List()
+		winui.CloseQR()
+		winui.Notify("Tapis", srv.Status())
+		if len(srv.URLs()) > 0 && (pair || !hasBound(devs)) {
+			winui.ShowQR(newPairing())
+		}
+	})
 
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		if err := srv.Run(ctx); err != nil {
 			logger.Printf("server error: %v", err)
 			guiError(err)
 			winui.Quit()
 		}
 	}()
-	logger.Printf("Tapis %s started, addresses %v", version, srv.URLs())
+	logger.Printf("Tapis %s", version)
 
 	err := winui.Run(winui.Options{
-		French:     french,
+		French: french,
+		Extras: func() []winui.Action {
+			toggle := "Suspendre le contrôle"
+			if srv.Paused() {
+				toggle = "Réactiver le contrôle"
+			}
+			list := []winui.Action{
+				{Label: "Diagnostic · " + srv.Status(), Run: func() { winui.MessageBox("Tapis", srv.Status()+"\n"+strings.Join(srv.URLs(), " "), false, false) }},
+				{Label: toggle, Run: func() { srv.Pause(!srv.Paused()) }},
+				{Label: "Déconnecter toutes les sessions", Run: func() { srv.End("") }},
+			}
+			if len(srv.URLs()) > 0 {
+				list = append(list, winui.Action{Label: "Copier l’adresse privée", Run: func() {
+					if u := srv.URLs(); len(u) > 0 {
+						c := exec.Command("C:\\Windows\\System32\\clip.exe")
+						c.Stdin = strings.NewReader(u[0])
+						c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+						if c.Run() != nil {
+							winui.Notify("Tapis", "Copie impossible")
+						}
+					}
+				}})
+			}
+			devices, _ := srv.Store.List()
+			for _, d := range devices {
+				if d.Node == "" {
+					continue
+				}
+				name := strings.ReplaceAll(d.Name, "&", "&&") + " · " + d.ID
+				list = append(list, winui.Action{Label: "Déconnecter " + name, Run: func() { srv.End(d.ID) }}, winui.Action{Label: "Révoquer " + name, Run: func() {
+					if winui.MessageBox("Tapis", "Retirer l’autorisation de "+d.Name+" ?", true, false) {
+						if _, e := srv.Store.Revoke(d.ID); e != nil {
+							guiError(e)
+						}
+						srv.Disconnect(d.ID)
+					}
+				}})
+			}
+			return list
+		},
 		NewPairing: newPairing,
 		Tooltip: func() string {
 			n := len(srv.Connected())
 			if n == 0 {
-				return tr("Tapis – aucun téléphone connecté", "Tapis – no phone connected")
+				return srv.Status()
 			}
-			return fmt.Sprintf(tr("Tapis – %d téléphone(s) connecté(s)", "Tapis – %d phone(s) connected"), n)
+			return fmt.Sprintf(tr("🟢 Tapis · %d téléphone(s) connecté(s)", "Tapis – %d phone(s) connected"), n)
 		},
 		Connected:        srv.Connected,
 		AutostartEnabled: func() bool { return winui.AutostartPath() != "" },
@@ -138,19 +169,17 @@ func runGUI(srv *server.Server, logger *log.Logger, port int, dir string, pair, 
 		OpenHelp:         func() { winui.OpenPath(tr(helpURLFR, helpURL)) },
 		Quit: func() {
 			cancel()
-			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+			}
 			winui.Quit()
 		},
-		Ready: func() {
-			if len(devs) == 0 || pair {
-				winui.ShowQR(newPairing())
-			} else {
-				winui.Notify("Tapis", tr("Tapis est prêt. Clique sur son icône pour afficher le QR code.",
-					"Tapis is ready. Click its icon to show the QR code."))
-			}
-		},
+		Ready: func() { winui.Notify("Tapis", srv.Status()) },
 	})
 	if err != nil {
 		guiError(err)
 	}
 }
+
+func notifyConnected() { winui.Notify("Tapis", "🟢 Téléphone connecté") }

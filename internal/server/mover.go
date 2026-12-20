@@ -57,11 +57,13 @@ func (m *mover) loop() {
 		if done {
 			m.running = false
 		}
+		if !done {
+			m.in.Move(sx, sy)
+		}
 		m.mu.Unlock()
 		if done {
 			return
 		}
-		m.in.Move(sx, sy)
 	}
 }
 
@@ -88,6 +90,7 @@ func (m *mover) Flush() {
 	m.px, m.py = 0, 0
 	m.mu.Unlock()
 	if sx != 0 || sy != 0 {
-		m.in.Move(sx, sy)
 	}
 }
+
+func (m *mover) discard() { m.mu.Lock(); m.px, m.py = 0, 0; m.mu.Unlock() }

@@ -1,73 +1,86 @@
 package server
 
 import (
+	"context"
+	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"log"
+	"github.com/remigl/tapis/internal/certs"
 	"net"
-	"strings"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
-
-	"github.com/remigl/tapis/internal/certs"
 )
 
-func TestIsLocal(t *testing.T) {
-	for ip, want := range map[string]bool{
-		"192.168.1.20": true, "10.0.0.5": true, "172.20.1.1": true, "127.0.0.1": true,
-		"169.254.3.4": true, "fd00::1": true, "8.8.8.8": false, "100.64.1.1": false,
-		"2001:4860:4860::8888": false,
-	} {
-		if got := IsLocal(net.ParseIP(ip)); got != want {
-			t.Errorf("IsLocal(%s) = %v, want %v", ip, got, want)
-		}
+// Only trust the ephemeral CA of this test's server. Never modify OS roots.
+var fixtureRoots sync.Map
+
+func rootsFor(addr string) *x509.CertPool {
+	if pool, ok := fixtureRoots.Load(addr); ok {
+		return pool.(*x509.CertPool)
 	}
+	return x509.NewCertPool()
 }
 
-func TestHandshakeLog(t *testing.T) {
-	var buf strings.Builder
-	s := &Server{cfg: Config{Log: log.New(&buf, "", 0)}}
-	h := &handshakeLog{s: s}
-	h.Write([]byte("http: TLS handshake error from 192.168.1.23:51234: remote error: tls: unknown certificate\n"))
-	h.Write([]byte("http: TLS handshake error from 192.168.1.23:51235: remote error: tls: unknown certificate\n"))
-	if got := strings.Count(buf.String(), "192.168.1.23 reached Tapis"); got != 1 {
-		t.Fatalf("got %d notes: %q", got, buf.String())
+func startFixture(t *testing.T, s *Server, ctx context.Context) {
+	s.lookup = func(_ context.Context, a string) (peer, error) {
+		ip, _, _ := net.SplitHostPort(a)
+		return peer{ID: ip, IP: ip}, nil
 	}
-}
-
-func TestValidHost(t *testing.T) {
-	s := &Server{Identity: &certs.Identity{LeafCert: &x509.Certificate{Subject: pkix.Name{CommonName: "desktop.local"}}}}
-	_, lan, _ := net.ParseCIDR("192.168.1.0/24")
-	s.nets, s.ownIPs, s.netsLoaded = []*net.IPNet{lan}, []net.IP{net.ParseIP("192.168.1.10")}, time.Now()
-	for h, want := range map[string]bool{
-		"192.168.1.10:47800": true, "127.0.0.1:47800": true, "[::1]:47800": true, "localhost:47800": true,
-		"desktop.local:47800": true, "evil.example:47800": false, "8.8.8.8:47800": false,
-		"192.168.1.10.nip.io:47800": false, "": false,
-		"192.168.1.11:47800": false, // another machine's address: not us
-		"10.0.0.5:47800":     false,
-	} {
-		if got := s.validHost(h); got != want {
-			t.Errorf("validHost(%q) = %v, want %v", h, got, want)
+	addr := "127.0.0.1:" + strconv.Itoa(s.cfg.Port)
+	id, err := certs.Load(s.cfg.Dir, []net.IP{net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(id.CACert)
+	fixtureRoots.Store(addr, roots)
+	t.Cleanup(func() { fixtureRoots.Delete(addr) })
+	srv, err := s.httpServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.transition(healthy, addr)
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				s.access.Lock()
+				if s.endpoint == addr {
+					s.until = time.Now().Add(2500 * time.Millisecond)
+				}
+				s.access.Unlock()
+			}
 		}
-	}
+	}()
+	go srv.Serve(tls.NewListener(limited{ln, s}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{id.TLS}}))
+	go func() { <-ctx.Done(); s.transition(blocked, ""); srv.Close() }()
 }
-
-func TestAllowedClient(t *testing.T) {
-	s := &Server{}
-	_, lan, _ := net.ParseCIDR("192.168.1.0/24")
-	s.nets, s.ownIPs, s.netsLoaded = []*net.IPNet{lan}, []net.IP{net.ParseIP("192.168.1.10")}, time.Now()
-	for ip, want := range map[string]bool{
-		"192.168.1.57": true, "127.0.0.1": true, "::1": true,
-		"192.168.2.57": false, // another subnet (router, guest network)
-		"10.8.0.2":     false, // a VPN peer: private, but not our Wi-Fi
-		"172.17.0.2":   false, // a container network
-		"8.8.8.8":      false,
-	} {
-		if got := s.allowedClient(net.ParseIP(ip)); got != want {
-			t.Errorf("allowedClient(%s) = %v, want %v", ip, got, want)
+func TestPrivateOnly(t *testing.T) {
+	s := &Server{mover: &mover{}, lookup: func(context.Context, string) (peer, error) { return peer{}, nil }}
+	next := s.guard(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unauthorized") }))
+	for _, ip := range []string{"192.168.1.1", "100.64.1.2", "::1", "fd00::1", "2001:db8::1", "127.0.0.1"} {
+		r := httptest.NewRequest("GET", "https://pc.example.ts.net/", nil)
+		r.RemoteAddr = net.JoinHostPort(ip, "12345")
+		r.Header.Set("Tailscale-User-Login", "fake")
+		r.Header.Set("X-Forwarded-For", "100.64.1.2")
+		for _, host := range []string{"", "pc.example.ts.net"} {
+			s.transition(healthy, host)
+			w := httptest.NewRecorder()
+			next.ServeHTTP(w, r)
+			if w.Code != 403 {
+				t.Fatal(ip, w.Code)
+			}
 		}
-	}
-	if s.allowedClient(nil) {
-		t.Error("nil address allowed")
 	}
 }

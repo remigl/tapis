@@ -37,7 +37,7 @@ func startServerWith(t *testing.T, opts ...func(*Config)) (*Server, string, *log
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go s.Run(ctx)
+	startFixture(t, s, ctx)
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	for i := 0; i < 50; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
@@ -81,7 +81,7 @@ func typedText(events *logBuf) string {
 
 func TestRoamingKeepsKeystrokesExactlyOnce(t *testing.T) {
 	s, addr, events := startServerWith(t)
-	dev, key, _ := s.Store.Add("phone")
+	dev, key, _ := s.Store.AddBound("phone", "127.0.0.1")
 	const sid = "page-123456"
 
 	c1, br1, ok := authed(t, addr, dev.ID, key, sid)
@@ -138,7 +138,7 @@ func TestRoamingKeepsKeystrokesExactlyOnce(t *testing.T) {
 
 func TestDeadConnectionsDoNotBlockReconnection(t *testing.T) {
 	s, addr, _ := startServerWith(t)
-	dev, key, _ := s.Store.Add("phone")
+	dev, key, _ := s.Store.AddBound("phone", "127.0.0.1")
 	// Several repeater changes in a row, each leaving a dead connection.
 	var zombies []net.Conn
 	for i := 0; i < maxConnsPerIP; i++ {
@@ -157,7 +157,7 @@ func TestDeadConnectionsDoNotBlockReconnection(t *testing.T) {
 
 func TestBinaryMessages(t *testing.T) {
 	s, addr, events := startServerWith(t)
-	dev, key, _ := s.Store.Add("phone")
+	dev, key, _ := s.Store.AddBound("phone", "127.0.0.1")
 	c, br, _ := authed(t, addr, dev.ID, key, "page-binary")
 	defer c.Close()
 	c.Write(maskedFrame(2, []byte{binMove, 0xFB, 0xFF, 0x07, 0x00}))      // move -5, 7

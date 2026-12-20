@@ -1,92 +1,47 @@
-<p align="center"><img src="assets/logo-256.png" width="128" alt="Tapis logo"></p>
+# Tapis · Tailscale Edition
 
-# Tapis
+Pilote ton PC avec le navigateur de ton téléphone. Tapis conserve le pavé tactile, le clavier, les raccourcis, la télécommande multimédia, le verrouillage et la veille. Le clavier automatique reste disponible sous Windows.
 
-**Use your phone as a trackpad and keyboard for your computer, over your local Wi-Fi only.**
+**[Télécharger Tapis v0.10.0](https://github.com/remigl/tapis/releases/tag/v0.10.0)** · [Migration et dépannage](DEPANNAGE.md) · [Sécurité et règles du réseau](SECURITY.md) · [Tests](docs/validation.md)
 
-[Français](README.fr.md)
+![Interface tactile de Tapis](docs/screenshots.png)
 
-![Tapis on a phone: trackpad, keyboard bar and settings](docs/screenshots.png)
+## Première connexion
 
-- **No app to install on the phone.** The computer serves a small web app; scan a QR code and you are in.
-- **No Internet, no cloud, no account.** Phone and computer talk directly on your network. The page loads nothing from outside, and the server refuses any client that is not on a private network.
-- **Encrypted and paired.** TLS 1.3 with a certificate generated on your computer, one-time QR pairing approved on the computer, per-phone keys you can revoke. [Audited](SECURITY.md).
-- **A real trackpad.** Pointer acceleration, tap to click, two-finger scroll with inertia, two-finger tap for right click, tap-and-drag, three-finger tap for middle click.
-- **Media remote.** Big previous / play-pause / next and volume buttons in their own tab, with the title of what is playing (YouTube video, song, film…).
-- **Computer controls.** Lock the computer or put it to sleep (hold to confirm).
-- **Robust on busy Wi-Fi.** Built for repeaters and mesh networks: a lost connection is detected in about 5 seconds and restored in 1 to 2, nothing you type is lost or typed twice, and Tapis follows a change of the computer's address without restarting.
-- **Light on the network.** Compact binary messages (5 bytes for a movement), compressed and cached app files, and a heartbeat that slows down when you are not using it: about 1 KB per minute at rest.
-- **Smooth.** Pointer motion is interpolated on the computer, so it glides even on 144 Hz screens. Full screen in one tap.
-- **Keyboard that comes and goes by itself** (Windows): it opens when you tap a text field on the computer, and goes away as soon as you are back on the trackpad. App in English or French, your choice.
-- **Your phone's own keyboard.** Works with predictive and swipe typing (Gboard, SwiftKey, Samsung), accents and emoji, plus a bar with Esc, Tab, Ctrl/Alt/Win/Shift, arrows, F-keys, media and volume keys.
-- **One small binary, zero dependencies.** Written in Go using only the standard library; easy to audit.
-- **Free software** under the GPL-3.0.
+1. Installe ou mets à jour [Tailscale](https://tailscale.com/download) sur le PC et le téléphone. Tapis demande au moins la version 1.106.6 sur le PC. Connecte les deux appareils au même réseau privé Tailscale.
+2. Dans [DNS](https://login.tailscale.com/admin/dns), vérifie MagicDNS et les certificats HTTPS. **Choisis un nom de PC neutre avant la première connexion**. Le nom complet utilisé par le certificat apparaît dans un registre public. La page reste privée. Vérifie aussi les [droits d’accès](SECURITY.md).
+3. Ferme l’ancien Tapis. Dans [les téléchargements de la version](https://github.com/remigl/tapis/releases/tag/v0.10.0), récupère le fichier de ton système et compare son SHA-256 avec SHA256SUMS. Pour la plupart des PC Windows, choisis [tapis-v0.10.0-windows-amd64.exe](https://github.com/remigl/tapis/releases/download/v0.10.0/tapis-v0.10.0-windows-amd64.exe).
+4. Sous Windows 10 ou 11, lance le fichier finissant par **windows-amd64.exe** pour un PC Intel ou AMD, **windows-arm64.exe** pour Windows ARM. Sous Linux, suis la section ci-dessous. Laisse Tapis ouvert dans la zone de notification.
+5. Attends **Tapis sécurisé via Tailscale**. Si le QR ne s’affiche pas, clique sur l’icône et choisis **Afficher le QR code**. Le code expire dans cinq minutes. Ne le partage pas.
+6. Scanne avec l’appareil photo. Ouvre le lien HTTPS dans Safari ou Chrome. Refuse toute alerte de certificat. Compare les six chiffres sur les deux écrans et autorise la demande sur le PC uniquement s’ils correspondent.
+7. Ajoute la page à l’écran d’accueil si tu le souhaites. Garde le même navigateur et le même profil. Certains navigateurs isolent le stockage de l’application installée et peuvent demander un nouvel appairage.
+8. Laisse Tailscale actif. Le Wi-Fi, Ethernet, la 4G, la 5G ou un partage de connexion fournissent Internet. Tailscale choisit le trajet direct ou le relais DERP. Aucune modification de la box.
 
-Supported computers: **Windows 10/11** and **Linux** (X11 and every Wayland desktop: GNOME, KDE, Sway, Hyprland…). Phones: any recent Android or iOS browser.
+## Utilisation quotidienne
 
-## Quick start
+Un clic droit sur l’icône donne accès aux appareils, au QR, à l’adresse privée et au démarrage automatique. **Déconnecter** termine la session courante. **Révoquer** invalide la clé. **Suspendre** bloque les nouvelles connexions jusqu’à la reprise. La suspension concerne le processus en cours. Quitte Tapis et désactive le démarrage automatique si tu souhaites une coupure durable. La copie sous Linux utilise wl-copy ou xclip.
 
-1. Download `tapis` for your computer from the [Releases](../../releases) page (or [build it](#build-from-source)).
-2. Start it. On **Windows** a window shows a QR code, and Tapis then stays in the hidden icons next to the clock. On **Linux** run it in a terminal: it prints the QR code.
-3. Scan the QR code with your phone camera. The phone must be on the same Wi-Fi.
-4. Your browser warns that the connection is not private. This is expected: the certificate was just generated by your computer (see [Security](#security)). Tap **Advanced → Proceed**.
-5. Allow the phone on the computer: **Yes** in the dialog (Windows), or `y` then Enter in the terminal (Linux).
-6. That's it. Next time just open the same address; the phone stays paired. Tip: "Add to Home screen" for a full-screen app.
+Dans un terminal, tape `p` pour appairer, `d` pour lister les appareils, `r <id>` pour révoquer, `stop` pour déconnecter tout le monde, `pause`, `reprise` ou `q`. Sous Windows, utilise `--console` pour ce mode.
 
-Something doesn't work? See **[Troubleshooting](TROUBLESHOOTING.md)**.
+### Gestes
 
-### Gestures
-
-| Gesture | Action |
+| Geste | Action |
 |---|---|
-| One finger | Move the pointer |
-| Tap | Left click (tap twice: double click) |
-| Tap, then touch again and move | Drag (hold the left button) |
-| Two fingers | Scroll (vertical and horizontal) |
-| Two-finger tap | Right click |
-| Three-finger tap | Middle click |
+| Un doigt | Déplacer le pointeur |
+| Toucher | Clic gauche (deux fois : double-clic) |
+| Toucher, puis retoucher et glisser | Glisser-déposer (bouton gauche maintenu) |
+| Deux doigts | Défiler (vertical et horizontal) |
+| Toucher à deux doigts | Clic droit |
+| Toucher à trois doigts | Clic milieu |
 
-### Keyboard
+### Clavier
 
-Tap the keyboard icon. Everything you type goes to the computer.
-Modifier keys (Ctrl, Alt, ⊞, ⇧) apply to the next key when tapped once, and stay **held** when tapped twice (handy for Alt+Tab: double-tap Alt, tap Tab as many times as needed, tap Alt again). With Ctrl armed, a tap on the trackpad is a Ctrl+click.
-
-### Terminal commands (Linux, or `tapis --console` on Windows)
-
-While Tapis runs in a terminal, type:
-
-- `p` + Enter: show a new pairing QR code (to add another phone)
-- `d` + Enter: list paired phones
-- `r <id>` + Enter: unpair a phone (`r all` for all)
-- `q` + Enter: quit
-
-Also available as commands: `tapis devices`, `tapis revoke <id|all>`, `tapis version`.
-Options: `--port` (default 47800), `--layout` (Linux), `--pair`, `--config`, `--no-confirm` (pair without approval on the computer), `--no-smooth`, `--no-firewall`, `--dry-run` (print events instead of moving the pointer).
-
-## Installation details
-
-### Windows
-
-Tapis lives in the **notification area** (the hidden icons next to the clock, `^`). Click its icon to show the pairing QR code; right-click for the menu:
-
-- The phones connected right now, with their names.
-- **Show the QR code** — to pair a phone or find the address again.
-- **Start with Windows** — tick to launch Tapis automatically when you log in.
-- **Type on the lock screen** — lets you type your PIN or password on the lock screen from the phone (see below).
-- **Open the log**, **Help**, **Quit**.
-
-Starting `tapis.exe` again while it runs simply shows the QR code. Tip: drag the icon from the hidden icons to the taskbar to keep it visible.
-
-Run `tapis-…-windows-amd64.exe`. On the first start Tapis configures Windows Firewall itself: Windows asks once for administrator permission, answer **Yes**. The rule only allows this program, on its port, from your local network, so it works even when your Wi-Fi is classified as "Public" (`--no-firewall` to skip this).
-To start it with Windows, put a shortcut in `shell:startup`.
-
-**Lock screen.** Windows shows the lock screen on a protected desktop that normal programs cannot type into (the pointer moves, but keys are ignored). Enable *Type on the lock screen* in the menu: Tapis installs a small helper (one administrator prompt) that types there **only while your session is locked** — never on administrator (UAC) prompts. Details in [SECURITY.md](SECURITY.md#lock-screen-helper-windows). On Linux nothing is needed: it already works.
-
-Windows does not let a normal program control windows running as administrator (UIPI). Run Tapis as administrator if you need to control elevated apps.
+Touche l'icône clavier : tout ce que tu tapes part vers l'ordinateur.
+Les touches de modification (Ctrl, Alt, ⊞, ⇧) s'appliquent à la touche suivante quand on les touche une fois, et restent **enfoncées** quand on les touche deux fois (pratique pour Alt+Tab : double-touche Alt, touche Tab autant de fois que nécessaire, puis retouche Alt). Avec Ctrl armé, un toucher sur le trackpad fait un Ctrl+clic.
 
 ### Linux
 
-Tapis creates a virtual input device through `/dev/uinput`, so it works the same on X11 and Wayland. Allow your user to use it once:
+Tapis crée un périphérique d'entrée virtuel via `/dev/uinput` : il fonctionne donc pareil sous X11 et Wayland. Autorise ton utilisateur une fois pour toutes :
 
 ```sh
 sudo cp packaging/linux/60-tapis-uinput.rules /etc/udev/rules.d/
@@ -94,64 +49,19 @@ echo uinput | sudo tee /etc/modules-load.d/uinput.conf
 sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-Then log out and back in. Install the binary, e.g. `install -m755 tapis ~/.local/bin/`.
+Puis déconnecte-toi et reconnecte-toi. Installe le binaire, par exemple `install -m755 tapis ~/.local/bin/`.
 
-**Tray icon.** On KDE Plasma, XFCE, Cinnamon, MATE, LXQt and Budgie, Tapis shows an icon in the system tray (GNOME: install the *AppIndicator and KStatusNotifierItem Support* extension). Its menu lists the connected phones and offers *Show the QR code*, *Start at login*, help and quit. Without a terminal, new phones are approved in a dialog box (needs `zenity` or `kdialog`; without them pairing is refused, for safety — start `tapis` in a terminal to pair).
-To start it with your session, see [`packaging/linux/tapis.service`](packaging/linux/tapis.service).
+**Icône dans la barre système.** Sous KDE Plasma, XFCE, Cinnamon, MATE, LXQt et Budgie, Tapis affiche une icône dans la zone de notification (GNOME : installe l'extension *AppIndicator and KStatusNotifierItem Support*). Son menu liste les téléphones connectés et propose *Afficher le QR code*, *Lancer à l'ouverture de session*, l'aide et Quitter. Sans terminal, les nouveaux téléphones sont autorisés dans une boîte de dialogue (il faut `zenity` ou `kdialog` ; sans eux, l'appairage est refusé par sécurité : lance `tapis` dans un terminal pour appairer).
+Pour le lancer avec ta session, voir [`packaging/linux/tapis.service`](packaging/linux/tapis.service).
 
-**Keyboard layout.** uinput sends physical keys, so Tapis must know your layout to type characters. It reads it from the system (`/etc/default/keyboard`, `/etc/vconsole.conf`) or you can pass `--layout`. Built-in: `us`, `fr`, `be`. Characters that are not on your layout are typed with the Ctrl+Shift+U Unicode method (GTK/Qt/IBus apps). New layouts are a few lines in [`internal/input/layouts.go`](internal/input/layouts.go): contributions welcome.
+**Disposition clavier.** uinput envoie des touches physiques : Tapis doit connaître ta disposition pour taper les caractères. Il la lit dans le système (`/etc/default/keyboard`, `/etc/vconsole.conf`) ou tu peux passer `--layout`. Intégrées : `us`, `fr`, `be` (AZERTY belge, accents circonflexes et trémas compris). Les caractères absents de ta disposition sont tapés avec la méthode Unicode Ctrl+Maj+U (applis GTK/Qt/IBus). Ajouter une disposition, c'est quelques lignes dans [`internal/input/layouts.go`](internal/input/layouts.go).
 
-If your network uses `ufw`/`firewalld`, open TCP port 47800 for your local network.
+Renomme le fichier téléchargé en `tapis` avant l’installation. Tailscale doit autoriser ton compte à utiliser Serve. Si les droits manquent, consulte l’administrateur du PC. Ne lance pas Tapis en tant que root.
 
-## Security
+## Compiler
 
-In short: local network only, TLS 1.3, a certificate authority restricted to private addresses, single-use QR codes approved on the computer, per-phone keys, strict web isolation, zero dependencies, signed release provenance. The full threat model, the audit and the remaining limits are in **[SECURITY.md](SECURITY.md)**.
+Avec Go 1.24 ou plus récent, lance `go test ./...` puis `go build -o tapis ./cmd/tapis`. L’exécution nécessite Tailscale. Les builds Windows et Linux existent pour amd64 et arm64.
 
-**About the browser warning.** A web page cannot pin a certificate, so the first time you accept Tapis' self-generated certificate. Do it on your own network. If the browser warns **again** on the same network while you did not reset Tapis, do not continue.
+## Licence
 
-**Remove the warning for good (recommended).** In Tapis settings on the phone tap **Download certificate**, then on Android install it from *Settings → Security → … → Install a certificate → CA certificate* (search "certificate" in Settings). In its details (*Trusted credentials → User*), the SHA-256 fingerprint must match the **Authority** fingerprint printed by Tapis at startup. The authority is restricted to private addresses, so trusting it does not weaken your security on the Internet.
-
-**Verify a download:** `gh attestation verify <file> --repo remigl/tapis` (see [CODE_SIGNING.md](CODE_SIGNING.md)).
-
-Files are in the config directory (`%AppData%\tapis` on Windows, `~/.config/tapis` on Linux). Delete it to reset everything.
-
-## How it works
-
-```
- phone browser ──── HTTPS (web app) ────►  tapis  ──► SendInput (Windows)
-               ◄─── WebSocket / TLS 1.3 ──►        ──► /dev/uinput (Linux)
-```
-
-The phone sends small JSON messages (`move`, `scroll`, `btn`, `key`, `text`). Text is typed through a hidden text field: the app compares its content before and after each change, which is what makes predictive and swipe keyboards work.
-
-| Path | Content |
-|---|---|
-| `cmd/tapis` | command-line entry point |
-| `internal/server` | HTTPS server, pairing, authentication, protocol |
-| `internal/input` | Windows and Linux input injection, keyboard layouts |
-| `internal/ws` | minimal WebSocket implementation (RFC 6455) |
-| `internal/qr` | minimal QR Code encoder |
-| `internal/certs` | local certificate authority |
-| `internal/store` | paired devices |
-| `web/static` | phone web app (HTML, CSS, JS, no framework) |
-
-## Build from source
-
-Requires Go 1.24 or newer. No other dependency.
-
-```sh
-git clone https://github.com/remigl/tapis && cd tapis
-go build -o tapis ./cmd/tapis                       # this computer
-GOOS=windows GOARCH=amd64 go build ./cmd/tapis      # cross-compile for Windows
-go test ./...
-```
-
-Tag a version (`git tag v0.1.0 && git push --tags`) and GitHub Actions publishes binaries for Windows and Linux (x86-64 and ARM64).
-
-## Roadmap ideas
-
-macOS backend (Quartz events) · tray icon · mDNS discovery (`tapis.local`) · more keyboard layouts · pinch-to-zoom (Ctrl+wheel) · three-finger swipes.
-
-## License
-
-Copyright © 2026 Rémi Gladieu. Tapis is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License v3.0](LICENSE) or later.
+Copyright © 2026 Rémi Gladieu. Tapis est un logiciel libre : tu peux le redistribuer et/ou le modifier selon les termes de la [Licence publique générale GNU v3.0](LICENSE) ou ultérieure.

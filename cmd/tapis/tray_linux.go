@@ -25,21 +25,7 @@ var (
 	tray   *sni.Tray
 )
 
-func linuxFrench() bool {
-	for _, v := range []string{"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"} {
-		if l := os.Getenv(v); l != "" {
-			return strings.HasPrefix(l, "fr")
-		}
-	}
-	return false
-}
-
-func ltr(fr, en string) string {
-	if linuxFrench() {
-		return fr
-	}
-	return en
-}
+func ltr(fr, en string) string { return fr }
 
 func trayRefresh() {
 	trayMu.Lock()
@@ -100,6 +86,9 @@ func startTray(srv *server.Server, logger *log.Logger, dir string, quit func()) 
 		}
 	}
 	showQR := func() {
+		if len(srv.URLs()) == 0 {
+			return
+		}
 		showPairing(srv, dir) // also printed in the terminal, if any
 		openFile(filepath.Join(dir, "pairing-qr.png"))
 	}
@@ -110,7 +99,7 @@ func startTray(srv *server.Server, logger *log.Logger, dir string, quit func()) 
 		Tooltip: func() string {
 			n := len(srv.Connected())
 			if n == 0 {
-				return ltr("Aucun téléphone connecté", "No phone connected")
+				return srv.Status()
 			}
 			return fmt.Sprintf(ltr("%d téléphone(s) connecté(s)", "%d phone(s) connected"), n)
 		},
@@ -127,6 +116,30 @@ func startTray(srv *server.Server, logger *log.Logger, dir string, quit func()) 
 			}
 			for _, n := range names {
 				items = append(items, sni.Item{Label: "    " + n, Disabled: true})
+			}
+			items = append(items, sni.Item{Label: srv.Status(), Disabled: true}, sni.Item{Label: "Suspendre le contrôle", Toggle: true, Checked: srv.Paused(), OnClick: func() { srv.Pause(!srv.Paused()) }}, sni.Item{Label: "Déconnecter tous les appareils", OnClick: func() { srv.End("") }})
+			if u := srv.URLs(); len(u) > 0 {
+				items = append(items, sni.Item{Label: "Copier l’adresse privée", OnClick: func() {
+					c := exec.Command("wl-copy")
+					if os.Getenv("WAYLAND_DISPLAY") == "" {
+						c = exec.Command("xclip", "-selection", "clipboard")
+					}
+					c.Stdin = strings.NewReader(u[0])
+					if c.Run() != nil {
+						logger.Print("Installez wl-copy ou xclip")
+					}
+				}})
+			}
+			devices, _ := srv.Store.List()
+			for _, d := range devices {
+				if d.Node != "" {
+					items = append(items, sni.Item{Label: "Déconnecter " + d.Name, OnClick: func() { srv.End(d.ID) }}, sni.Item{Label: "Révoquer " + d.Name, OnClick: func() {
+						if _, e := srv.Store.Revoke(d.ID); e != nil {
+							logger.Print("Révocation impossible")
+						}
+						srv.Disconnect(d.ID)
+					}})
+				}
 			}
 			return append(items,
 				sni.Item{Sep: true},

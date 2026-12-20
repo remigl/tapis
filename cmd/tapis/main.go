@@ -1,5 +1,5 @@
 // Command tapis turns a phone into a trackpad and keyboard for this computer,
-// over the local Wi-Fi network only.
+// via Tailscale only.
 package main
 
 import (
@@ -19,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/remigl/tapis/internal/firewall"
 	"github.com/remigl/tapis/internal/focus"
 	"github.com/remigl/tapis/internal/input"
 	"github.com/remigl/tapis/internal/lockscreen"
@@ -35,8 +34,8 @@ import (
 var version = "dev"
 
 const (
-	helpURL   = "https://github.com/remigl/tapis/blob/main/TROUBLESHOOTING.md"
-	helpURLFR = "https://github.com/remigl/tapis/blob/main/DEPANNAGE.md"
+	helpURL   = "https://github.com/remigl/tapis/blob/v0.10.0/DEPANNAGE.md"
+	helpURLFR = "https://github.com/remigl/tapis/blob/v0.10.0/DEPANNAGE.md"
 )
 
 func defaultDir() string {
@@ -48,13 +47,13 @@ func defaultDir() string {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `Tapis %s - use your phone as a trackpad and keyboard (local network only)
+	fmt.Fprintf(os.Stderr, `Tapis %s - pavé tactile et clavier à distance (Tailscale uniquement)
 
 Usage:
-  tapis [flags]          start the server
-  tapis devices          list paired phones
-  tapis revoke <id|all>  unpair a phone (or all of them)
-  tapis version          print the version
+  tapis [flags]          démarrer le serveur
+  tapis devices          lister les téléphones
+  tapis revoke <id|all>  révoquer un téléphone ou tous
+  tapis version          afficher la version
 
 Flags:
 `, version)
@@ -73,16 +72,14 @@ func main() {
 			return
 		}
 	}
-	port := flag.Int("port", 47800, "TCP port to listen on")
-	dir := flag.String("config", defaultDir(), "configuration directory")
-	layout := flag.String("layout", "auto", "keyboard layout of this computer, Linux only ("+strings.Join(input.LayoutNames(), ", ")+")")
-	pair := flag.Bool("pair", false, "show a pairing QR code at startup even if phones are already paired")
-	dry := flag.Bool("dry-run", false, "print input events instead of injecting them")
-	noConfirm := flag.Bool("no-confirm", false, "pair new phones without asking for confirmation on this computer")
+	port := flag.Int("port", 47800, "port TCP privé de Serve")
+	dir := flag.String("config", defaultDir(), "dossier de configuration")
+	layout := flag.String("layout", "auto", "disposition du clavier sous Linux ("+strings.Join(input.LayoutNames(), ", ")+")")
+	pair := flag.Bool("pair", false, "afficher le QR code au démarrage")
+	dry := flag.Bool("dry-run", false, "tester sans injection ni journalisation des entrées")
 	noSmooth := flag.Bool("no-smooth", false, "disable pointer motion smoothing")
-	noFW := flag.Bool("no-firewall", false, "do not configure Windows Firewall automatically")
-	anyNet := flag.Bool("allow-any-network", false, "accept clients from non-private addresses (NOT recommended)")
-	forceConsole := flag.Bool("console", false, "Windows: run in this console instead of the notification area")
+	flag.Bool("no-firewall", false, "compatibilité uniquement, aucune ouverture du pare-feu")
+	forceConsole := flag.Bool("console", false, "Windows, utiliser la console")
 	flag.Usage = usage
 	if len(os.Args) > 1 {
 		attachConsole() // Windows GUI build started from a terminal: print there
@@ -120,26 +117,28 @@ func main() {
 		if gui {
 			guiError(err)
 		} else {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			fmt.Fprintln(os.Stderr, "Help:", helpURL)
+			fmt.Fprintln(os.Stderr, "erreur :", err)
+			fmt.Fprintln(os.Stderr, "Aide :", helpURL)
 			pauseIfDoubleClicked()
 		}
 		os.Exit(1)
 	}
 	var inj input.Injector
 	if *dry {
-		inj = &input.Logger{W: out}
+		inj = &input.Logger{W: io.Discard}
 	} else {
 		var err error
 		if inj, err = input.New(input.Options{Layout: *layout}); err != nil {
 			fail(err)
 		}
 	}
-	inj = lockscreen.Wrap(inj, logger) // type on the Windows lock screen when the helper is installed
+	if !*dry {
+		inj = lockscreen.Wrap(inj, logger)
+	} // type on the Windows lock screen when the helper is installed
 	defer inj.Close()
 
 	cfg := server.Config{Port: *port, Dir: *dir, Injector: inj, Web: web.FS(), Log: logger,
-		AllowAnyNetwork: *anyNet, Smooth: !*noSmooth, OnPairingUsed: func() { removeQR(*dir) }}
+		Smooth: !*noSmooth, OnPairingUsed: func() { removeQR(*dir) }}
 	if p := focus.New(); p != nil {
 		cfg.Focus = p
 	}
@@ -155,7 +154,6 @@ func main() {
 	// New phones must be approved on this computer when someone is there
 	// to answer (a console, or a dialog box in the Windows tray mode).
 	switch {
-	case *noConfirm:
 	case gui:
 		cfg.ConfirmPairing = guiConfirm
 	case interactive():
@@ -163,20 +161,29 @@ func main() {
 	default:
 		cfg.ConfirmPairing = desktopConfirm // Linux without a terminal: a dialog box
 	}
-	cfg.OnSessionsChanged = func() { trayRefresh() }
+
 	var srvRef *server.Server
 	cfg.OnAddressChanged = func() {
 		if srvRef == nil {
 			return
 		}
-		urls := srvRef.URLs()
-		if gui {
-			guiAddressChanged(urls)
-		} else {
-			fmt.Println("\nThe network changed. Tapis is now at:", strings.Join(urls, "  "))
-			fmt.Println("Phones paired on the old address must scan a new code (type p).")
+		removeQR(*dir)
+		if !gui {
+			fmt.Println(srvRef.Status(), strings.Join(srvRef.URLs(), " "))
+			if len(srvRef.URLs()) != 0 && interactive() {
+				devices, _ := srvRef.Store.List()
+				if !hasBound(devices) || *pair {
+					showPairing(srvRef, *dir)
+				}
+			}
 		}
 		trayRefresh()
+	}
+	cfg.OnSessionsChanged = func() {
+		trayRefresh()
+		if len(srvRef.Connected()) > 0 {
+			notifyConnected()
+		}
 	}
 	if gui {
 		cfg.OnPairingUsed = guiPairingUsed
@@ -186,48 +193,14 @@ func main() {
 		fail(err)
 	}
 	srvRef = srv
+	removeQR(*dir)
 	if gui {
-		runGUI(srv, logger, *port, *dir, *pair, *noFW)
+		runGUI(srv, logger, *dir, *pair)
 		return
 	}
 
-	fmt.Printf("\nTapis %s - phone trackpad & keyboard\n\n", version)
-	if len(srv.IPs) == 0 {
-		fmt.Println("warning: no private network address found. Is this computer connected to Wi-Fi/Ethernet?")
-	}
-	for _, u := range srv.URLs() {
-		fmt.Println("  Address:     ", u)
-	}
-	fmt.Println("  Certificate:  SHA-256", srv.Identity.Fingerprint())
-	fmt.Println("  Authority:    SHA-256", srv.Identity.CAFingerprint())
-	fmt.Println("  Config dir:  ", *dir)
-	if !*noFW {
-		st, err := firewall.Ensure(*port, func() {
-			fmt.Println()
-			fmt.Println("  Windows Firewall must allow phones on your local network to reach Tapis.")
-			fmt.Println("  Windows will ask for administrator permission (first time only).")
-			fmt.Println("  The rule only allows this program, on port", *port, "and from your local network.")
-		})
-		switch st {
-		case firewall.AlreadyOK:
-			fmt.Println("  Firewall:     OK (local network only)")
-		case firewall.Configured:
-			fmt.Println("  Firewall:     configured (local network only)")
-		case firewall.Failed:
-			fmt.Println("  Firewall:     NOT configured:", err)
-			fmt.Println("                Your phone may not be able to connect. See", helpURL)
-		}
-	}
-	fmt.Println()
-
-	devs, _ := srv.Store.List()
-	if len(devs) == 0 || *pair {
-		showPairing(srv, *dir)
-	} else {
-		fmt.Printf("%d paired phone(s). Open the address above on your phone.\n", len(devs))
-	}
-	fmt.Println("Commands: [p]air a new phone, [d]evices, [r <id>] revoke, [q]uit")
-
+	fmt.Println("Tapis", version, "· En attente de Tailscale")
+	fmt.Println("p = QR code, d = appareils, r <id> = révoquer, pause, reprise, stop, q = quitter")
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	startTray(srv, logger, *dir, cancel) // Linux: icon in the system tray, when available
@@ -235,8 +208,8 @@ func main() {
 	go console(ctx, cancel, srv, *dir)
 
 	if err := srv.Run(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		fmt.Fprintln(os.Stderr, "Help:", helpURL)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
+		fmt.Fprintln(os.Stderr, "Aide :", helpURL)
 		pauseIfDoubleClicked()
 		os.Exit(1)
 	}
@@ -244,19 +217,21 @@ func main() {
 
 func showPairing(srv *server.Server, dir string) {
 	urls := srv.NewPairing()
-	code, err := qr.Encode(urls[0])
-	if err != nil {
-		fmt.Println("Pairing URL:", urls[0])
+	if len(urls) == 0 {
+		fmt.Println(srv.Status())
 		return
 	}
-	fmt.Println("Scan this QR code with your phone's camera to pair it:")
-	fmt.Println()
-	fmt.Print(code.Terminal())
-	fmt.Println()
-	fmt.Println("  or open:", urls[0])
-	for _, u := range urls[1:] {
-		fmt.Println("  other network:", u)
+	code, err := qr.Encode(urls[0])
+	if err != nil {
+		fmt.Println("Adresse trop longue pour le QR code")
+		return
 	}
+	fmt.Println("Scannez ce QR code avec votre téléphone.")
+	fmt.Println()
+	if interactive() {
+		fmt.Print(code.Terminal())
+	}
+	fmt.Println()
 	pngPath := filepath.Join(dir, "pairing-qr.png")
 	if f, err := os.OpenFile(pngPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err == nil {
 		png.Encode(f, code.Image(8))
@@ -265,11 +240,7 @@ func showPairing(srv *server.Server, dir string) {
 		// The image holds a secret: delete it once the code has expired.
 		time.AfterFunc(5*time.Minute+time.Second, func() { removeQR(dir) })
 	}
-	fmt.Println("  This code works once and expires in 5 minutes.")
-	fmt.Println("  The phone must be on the same Wi-Fi. Open the link in Chrome (or Safari on iPhone).")
-	fmt.Println("  The browser warns about the certificate the first time: this is expected, it was")
-	fmt.Println("  generated on this computer. Tap Advanced > Proceed. Problems? " + helpURL)
-	fmt.Println()
+	fmt.Println("Code valable 5 minutes. Vérifiez les six chiffres avant de confirmer sur le PC.")
 }
 
 func console(ctx context.Context, cancel func(), srv *server.Server, dir string) {
@@ -283,12 +254,18 @@ func console(ctx context.Context, cancel func(), srv *server.Server, dir string)
 			continue
 		}
 		switch strings.ToLower(f[0]) {
+		case "pause":
+			srv.Pause(true)
+		case "reprise":
+			srv.Pause(false)
+		case "stop":
+			srv.Disconnect("")
 		case "p", "pair":
 			showPairing(srv, dir)
 		case "d", "devices":
 			listDevices(dir)
 			if s := srv.Sessions(); len(s) > 0 {
-				fmt.Println("Connected now:", strings.Join(s, ", "))
+				fmt.Println("Connectés", strings.Join(s, ", "))
 			}
 		case "r", "revoke":
 			if len(f) < 2 {
@@ -306,7 +283,7 @@ func console(ctx context.Context, cancel func(), srv *server.Server, dir string)
 			cancel()
 			return
 		default:
-			fmt.Println("Commands: [p]air a new phone, [d]evices, [r <id>] revoke, [q]uit")
+			fmt.Println("p = QR, d = appareils, r <id> = révoquer, q = quitter")
 		}
 	}
 }
@@ -314,21 +291,24 @@ func console(ctx context.Context, cancel func(), srv *server.Server, dir string)
 func listDevices(dir string) {
 	st, err := store.Open(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
 		return
 	}
 	devs, err := st.List()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
 		return
 	}
-	if len(devs) == 0 {
-		fmt.Println("No paired phones.")
+	if !hasBound(devs) {
+		fmt.Println("Aucun téléphone appairé.")
 		return
 	}
-	fmt.Printf("%-10s %-28s %-17s %s\n", "ID", "NAME", "PAIRED", "LAST SEEN")
+	fmt.Printf("%-10s %-28s %-17s %s\n", "ID", "NOM", "APPAIRÉ", "VU LE")
 	for _, d := range devs {
-		seen := "never"
+		if d.Node == "" {
+			continue
+		}
+		seen := "jamais"
 		if !d.LastSeen.IsZero() {
 			seen = d.LastSeen.Local().Format(time.DateTime)
 		}
@@ -339,7 +319,7 @@ func listDevices(dir string) {
 func revoke(dir, id string) {
 	st, err := store.Open(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
 		return
 	}
 	if id == "" {
@@ -348,20 +328,20 @@ func revoke(dir, id string) {
 	}
 	if id == "all" {
 		if err := st.RevokeAll(); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
+			fmt.Fprintln(os.Stderr, "erreur :", err)
 			return
 		}
-		fmt.Println("All phones unpaired.")
+		fmt.Println("Tous les téléphones ont été révoqués.")
 		return
 	}
 	ok, err := st.Revoke(id)
 	switch {
 	case err != nil:
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, "erreur :", err)
 	case !ok:
-		fmt.Println("No phone with id", id)
+		fmt.Println("Identifiant inconnu", id)
 	default:
-		fmt.Println("Phone", id, "unpaired.")
+		fmt.Println("Téléphone", id, "révoqué.")
 	}
 }
 
@@ -385,12 +365,12 @@ func (a *approver) ask(name, ip, code string) bool {
 	a.pending = ch
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); a.pending = nil; a.mu.Unlock() }()
-	fmt.Printf("\n>>> New phone %q (%s) wants to pair.\n>>> Check that the phone shows the code %s %s.\n>>> Allow it? Type y (yes) or n (no), then Enter: ", name, ip, code[:3], code[3:])
+	fmt.Printf("\n>>> Demande d’appairage de %q (%s).\n>>> Vérifiez sur le téléphone le code %s %s.\n>>> Autoriser ? Tapez o (oui) ou n (non), puis Entrée. ", name, ip, code[:3], code[3:])
 	select {
 	case ok := <-ch:
 		return ok
 	case <-time.After(60 * time.Second):
-		fmt.Println("\n>>> No answer: pairing refused.")
+		fmt.Println("\n>>> Délai dépassé, appairage refusé.")
 		return false
 	}
 }
@@ -406,12 +386,12 @@ func (a *approver) answer(line string) bool {
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes", "o", "oui":
 		ch <- true
-		fmt.Println(">>> Phone allowed.")
+		fmt.Println(">>> Téléphone autorisé.")
 	case "n", "no", "non":
 		ch <- false
-		fmt.Println(">>> Phone refused.")
+		fmt.Println(">>> Téléphone refusé.")
 	default:
-		fmt.Print(">>> Type y (yes) or n (no), then Enter: ")
+		fmt.Print(">>> Tapez o (oui) ou n (non), puis Entrée. ")
 		return true
 	}
 	a.mu.Lock()
@@ -431,3 +411,12 @@ func (fakeFocus) Editable(bool) bool {
 	return true
 }
 func (fakeFocus) Close() {}
+
+func hasBound(ds []store.Device) bool {
+	for _, d := range ds {
+		if d.Node != "" {
+			return true
+		}
+	}
+	return false
+}

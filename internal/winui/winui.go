@@ -21,7 +21,12 @@ type Pairing struct {
 }
 
 // Options configure the tray application.
+type Action struct {
+	Label string
+	Run   func()
+}
 type Options struct {
+	Extras func() []Action
 	French bool
 	// NewPairing creates a fresh pairing code (called from the menu).
 	NewPairing func() Pairing

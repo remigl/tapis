@@ -217,3 +217,6 @@ func (c *Conn) Close() error {
 	c.writeFrame(opClose, []byte{0x03, 0xE8})
 	return c.c.Close()
 }
+
+// Abort interrupts blocked reads and writes without waiting for a close frame.
+func (c *Conn) Abort() error { return c.c.Close() }

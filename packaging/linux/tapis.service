@@ -3,7 +3,7 @@
 #   systemctl --user enable --now tapis
 # Pair a phone with:  systemctl --user stop tapis && tapis --pair
 [Unit]
-Description=Tapis - phone trackpad and keyboard (local network)
+Description=Tapis - pavé tactile et clavier via Tailscale
 After=graphical-session.target
 
 [Service]
